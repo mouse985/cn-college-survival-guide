@@ -1,0 +1,10 @@
+{
+  "qid": "live-code-2",
+  "deliverable": "code",
+  "judge": "交运行结果图片",
+  "content": "用 Python 统计附件 passage.txt 中每个英文单词出现的次数，输出出现次数最多的前五个单词及次数，并运行验证。",
+  "files": {
+    "passage.txt": "The quick brown fox jumps over the lazy dog. The dog barks and the fox runs away. A quick fox is a clever fox, but the lazy dog sleeps all day. The dog dreams of chasing the quick fox.\n"
+  },
+  "expect_exit": "ok"
+}

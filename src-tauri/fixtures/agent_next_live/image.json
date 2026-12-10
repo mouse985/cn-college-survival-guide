@@ -1,0 +1,7 @@
+{
+  "qid": "live-image-1",
+  "deliverable": "image",
+  "judge": "只需交一张图片",
+  "content": "画一张展示冒泡排序第一轮比较与交换过程的示意图，交图片即可，不需要文字说明。",
+  "expect_exit": "ok"
+}

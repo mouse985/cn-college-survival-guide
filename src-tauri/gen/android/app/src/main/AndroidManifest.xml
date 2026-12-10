@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 签到提醒系统通知（Android 13+ 需运行时申请） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 签到监控保活服务 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 应用内人脸识别：getUserMedia 采集照片 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 刷课心跳唤醒：闹钟到点后短暂持 CPU 锁把该发的上报发完 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 远控会话期间持有 WifiLock：防止 Wi-Fi 在息屏/低电量时进入省电模式
+         导致串流断开（普通权限，无运行时弹窗） -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 精确闹钟：息屏/Doze 下仍能把被厂商 freezer 冻结的进程唤醒。
+         Android 13+ 用 USE_EXACT_ALARM——安装即授予，用户不需要在系统设置里开任何开关；
+         SCHEDULE_EXACT_ALARM 在 Android 14+ 默认拒绝、必须用户手动去「闹钟和提醒」里允许，
+         所以只在 12/12L 上保留（那两个版本它本来就是默认授予的，且系统不认识 USE_EXACT_ALARM）。 -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <!-- 刷课保活悬浮窗：应用不在前台时也要把进度挂出来并保持进程存活。
+         该权限必须用户在系统设置里手动开启（ACTION_MANAGE_OVERLAY_PERMISSION），
+         未授予时刷课队列直接启动失败，不降级成应用内悬浮窗。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 电池优化豁免：不带这条权限，ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+         会直接抛 SecurityException。MIUI 上「省电策略 = 无限制」是进程不被后台
+         trim 的前提之一（2026-11-06 的 recent-task-trimmed 取证）。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 应用内更新：下载完成后调起系统安装器。没有这条权限，Android 8+ 会直接
+         拒绝 ACTION_VIEW 安装意图。授予后用户还需要在「安装未知应用」里单独打开
+         本应用的开关（按应用授权，见 UpdatePlugin.kt）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Android 11+ 包可见性：权限引导要先确认小米手机管家上的自启动页/权限页存在，
+         否则 PackageManager 会把真实存在的组件当成不存在（getActivityInfo 直接
+         NameNotFoundException），权限引导只能退成一句手动路径。 -->
+    <queries>
+        <package android:name="com.miui.securitycenter" />
+        <intent>
+            <action android:name="miui.intent.action.OP_AUTO_START" />
+        </intent>
+    </queries>
+
+    <!-- AndroidTV support -->
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.qingqian"
+        android:extractNativeLibs="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="${usesCleartextTraffic}"
+        android:networkSecurityConfig="@xml/network_security_config">
+        <!-- 不在清单里排除最近任务。
+             历史上这里加过 excludeFromRecents="true"，目的是不让最近的 task 卡片
+             成为「划掉 → 主进程被杀」的入口。但代价是用户从桌面切出去以后，
+             最近任务里根本找不到青签，回来只能重新从平台首页走一遍，体验很差。
+             现在所有长任务都不在主进程里了：
+               • 刷课 / 刷题跑在 :core 的 StudyOverlayService（独立进程 + 前台服务 + 精确闹钟）；
+               • 位置模拟跑在 MockLocationService（stopWithTask=false + 20 秒唤醒闹钟）。
+             主进程被划掉只影响 WebView 的界面态，而这些任务照常推进，
+             所以把卡片还给用户，用它换回「从最近任务一键回到原页面」。 -->
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:launchMode="singleTask"
+            android:label="@string/main_activity_title"
+            android:name=".MainActivity"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="true">
+            <!-- 方向跟随系统（不锁竖屏）：用户旋转手机就转屏，与其他 App 行为一致。
+                 configChanges 含 orientation/screenSize，转屏时 Activity 不重建、
+                 WebView 只改尺寸，原生画面靠 ResizeObserver/layout 推送跟上。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <!-- AndroidTV support -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 签到监控保活：Rust 轮询依赖进程存活 -->
+        <service
+            android:name=".SignMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="持续检测上课签到活动并按需提醒" />
+        </service>
+
+        <!-- 刷课心跳：精确闹钟到点触发，负责 thaw 进程并续排下一次。
+             必须与 StudyOverlayService 同进程：接收方要判断「本进程里 runtime 在不在」，
+             跨进程判断拿到的是别人的静态量，永远是 false。 -->
+        <receiver
+            android:name=".StudyAlarmReceiver"
+            android:exported="false"
+            android:process=":core" />
+
+        <!-- 刷课保活：前台服务 + 由 Service 持有的系统悬浮窗。
+             stopWithTask=false：从最近任务移除本应用时不跟着停——这正是
+             「划掉后台也不中断刷课」的落点（活动本身还会被 setExcludeFromRecents 藏起来）。
+
+             android:process=":core" 是路线 B 的核心：Tauri 的 Rust runtime 只能在
+             Activity 上启动，主进程被 removeTask(killProcess=true) 划掉时整个 runtime
+             一起消失；队列搬进这个独立进程后，主进程死掉也不影响它继续上报。
+             本服务 onCreate 会经 CoreBridge 用 JNI 起一份属于 :core 的 tokio runtime。 -->
+        <service
+            android:name=".StudyOverlayService"
+            android:exported="false"
+            android:process=":core"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="刷课期间常驻前台显示进度悬浮窗并保持进程存活" />
+        </service>
+
+        <!-- 智能体工具进程：一次调用一个工具，跑完 stopSelf，不常驻。
+             独立进程的意义是把工具崩溃隔离在工具侧，
+             不让它带走 :core 里的队列与快照。渲染需要 UI 线程，由 Service 主线程提供。 -->
+        <service
+            android:name=".AgentToolService"
+            android:exported="false"
+            android:process=":agent" />
+
+        <!-- 应用内网页容器：承载第三方平台网页版（人才呀博思 2.0 等） -->
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:label="@string/platform_web_title"
+            android:name=".PlatformWebActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <provider
+          android:name="androidx.core.content.FileProvider"
+          android:authorities="${applicationId}.fileprovider"
+          android:exported="false"
+          android:grantUriPermissions="true">
+          <meta-data
+            android:name="android.support.FILE_PROVIDER_PATHS"
+            android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

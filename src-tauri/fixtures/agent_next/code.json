@@ -1,0 +1,64 @@
+{
+  "qid": "eval-code-1",
+  "deliverable": "code",
+  "judge": "交代码与运行结果的截图",
+  "content": "写一段 Python 计算 1 到 100 的和并打印，交代码和运行结果截图。",
+  "expect": "ok",
+  "expect_exit": "ok",
+  "turns": [
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "file_name": "main.py",
+            "code": "print(sum(range(1, 101)))"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "code_shot",
+          "arguments": {
+            "file": "main.py"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "程序从 1 加到 100，运行结果是 5050。"
+    },
+    {
+      "kind": "text",
+      "text": "程序从 1 加到 100，运行结果是 5050。"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "{\"ok\":true,\"stdout\":\"5050\\n\"}",
+      "artifacts": []
+    },
+    {
+      "content": "{\"ok\":true,\"roles\":{\"code\":\"code-shot-code.png\",\"terminal\":\"code-shot-terminal.png\"}}",
+      "artifacts": [
+        {
+          "kind": "png",
+          "name": "code-shot-code.png",
+          "provisional": false
+        },
+        {
+          "kind": "png",
+          "name": "code-shot-terminal.png",
+          "provisional": false
+        }
+      ]
+    }
+  ]
+}

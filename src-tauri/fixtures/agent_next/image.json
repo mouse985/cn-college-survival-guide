@@ -1,0 +1,43 @@
+{
+  "qid": "eval-image-1",
+  "deliverable": "image",
+  "judge": "只需交一张图片",
+  "content": "画一张展示冒泡排序过程的示意图，交图片即可。",
+  "expect": "ok",
+  "expect_exit": "ok",
+  "turns": [
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "render_html_png",
+          "arguments": {
+            "html": "<html><body><div>冒泡排序：每轮把最大的元素冒到末尾</div></body></html>",
+            "file_name": "bubble.png"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "这张图展示了冒泡排序每一轮把当前最大元素移动到末尾的过程。"
+    },
+    {
+      "kind": "text",
+      "text": "这张图展示了冒泡排序每一轮把当前最大元素移动到末尾的过程。"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "{\"ok\":true,\"path\":\"bubble.png\"}",
+      "artifacts": [
+        {
+          "kind": "png",
+          "name": "bubble.png",
+          "provisional": false
+        }
+      ]
+    }
+  ]
+}

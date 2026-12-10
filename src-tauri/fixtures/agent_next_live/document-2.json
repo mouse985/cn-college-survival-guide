@@ -1,0 +1,10 @@
+{
+  "qid": "live-document-2",
+  "deliverable": "document",
+  "judge": "整理成 Word 文档提交",
+  "content": "附件 attendance.csv 记录了某部门 10 名员工本月的出勤天数与迟到次数。请计算每人的出勤率，找出出勤率最低的三名员工，并写一份不少于 500 字的考勤分析报告，整理成 Word 提交。",
+  "files": {
+    "attendance.csv": "name,days,late\n张伟,22,1\n王芳,21,3\n李娜,23,0\n刘强,19,5\n陈静,22,2\n杨帆,20,4\n赵磊,23,1\n孙悦,18,6\n周杰,22,0\n吴敏,21,2\n"
+  },
+  "expect_exit": "ok"
+}

@@ -1,0 +1,87 @@
+{
+  "qid": "eval-document-code-1",
+  "deliverable": "document_code",
+  "judge": "把代码和运行结果截图整理到 Word 提交",
+  "content": "用 Python 统计一串数字的均值并画出行图，把代码和运行结果截图整理到 Word 提交。",
+  "expect": "ok",
+  "expect_exit": "ok",
+  "turns": [
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "file_name": "main.py",
+            "code": "values = [3, 5, 8, 13, 21]\nprint('mean', sum(values) / len(values))"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "code_shot",
+          "arguments": {
+            "file": "main.py"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "markdown_to_docx",
+          "arguments": {
+            "file_name": "report.docx",
+            "markdown": "# 均值统计\n\n代码与运行结果如下。\n\n![代码](code-shot-code.png)\n\n图 1 代码\n\n![运行结果](code-shot-terminal.png)\n\n图 2 运行结果\n\n均值为 10。"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "这组数字的均值为 10，代码与运行结果已整理进报告。"
+    },
+    {
+      "kind": "text",
+      "text": "这组数字的均值为 10，代码与运行结果已整理进报告。"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "{\"ok\":true,\"stdout\":\"mean 10.0\\n\"}",
+      "artifacts": []
+    },
+    {
+      "content": "{\"ok\":true,\"roles\":{\"code\":\"code-shot-code.png\",\"terminal\":\"code-shot-terminal.png\"}}",
+      "artifacts": [
+        {
+          "kind": "png",
+          "name": "code-shot-code.png",
+          "provisional": false
+        },
+        {
+          "kind": "png",
+          "name": "code-shot-terminal.png",
+          "provisional": false
+        }
+      ]
+    },
+    {
+      "content": "{\"ok\":true,\"path\":\"report.docx\"}",
+      "artifacts": [
+        {
+          "kind": "docx",
+          "name": "report.docx",
+          "media": 2
+        }
+      ]
+    }
+  ]
+}

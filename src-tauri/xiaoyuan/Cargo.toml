@@ -1,0 +1,56 @@
+[package]
+name = "xiaoyuan"
+version = "0.1.0"
+edition = "2024"
+description = "青签「校园」手写稿：解析器（文档→PDF） + 转换器（PDF→手写 PDF）"
+
+[lib]
+name = "xiaoyuan"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xiaoyuan-validate"
+path = "src/bin/validate.rs"
+
+[[bin]]
+name = "xiaoyuan-parse"
+path = "src/bin/parse.rs"
+
+[dependencies]
+# 输出 PDF 的图片流压缩（自写最小 PDF 写入器）
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# 纯 Rust 的 docx 解析（安卓端没有 Word COM，也不允许 mupdf-sys 的 make 构建）：
+# docx 本质是一个 zip 包，document.xml 用 quick-xml 流式读；两条依赖都不带 C 代码，
+# 安卓目标可以直接编译。
+zip = { version = "8", default-features = false, features = ["deflate"] }
+quick-xml = { version = "0.41", default-features = false }
+# 字库轮廓解析：只负责把 glyph 还原成折线，栅格化由本 crate 自己做，
+# 这样不依赖 freetype/fontconfig 这类系统库，安卓/桌面同一份代码。
+ttf-parser = "0.25"
+
+# MuPDF：PDF 文本层（字/行 bbox、字号）与 200dpi 栅格化。
+# 0.8 的 C 构建可用，但新版 libclang/bindgen 不再生成 max_align_t，安全封装里
+# 有一处引用会编译失败；补丁版本放在 vendor/mupdf。这里直接用 path 依赖，
+# 无论单独构建还是被 src-tauri 当子模块依赖，都会走同一份补丁源码。
+#
+# 只挂在非安卓目标上：mupdf-sys 的 build.rs 只实现了桌面 make 构建流程，
+# 安卓没有 make，也没有对应的 NDK 构建脚本，强依赖会让 APK 直接编不过。
+[target.'cfg(not(target_os = "android"))'.dependencies]
+mupdf = { path = "vendor/mupdf", default-features = false, features = ["base14-fonts"] }
+
+[target.'cfg(windows)'.dependencies]
+# docx → PDF 走本机 Word 的 COM 自动化（与实验用的 source.pdf 同一版面来源）
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+] }
+
+[profile.dev]
+strip = "debuginfo"

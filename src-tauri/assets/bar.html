@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="color-scheme" content="dark" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #0d1512; color: #d8ffe9;
+    font: 12px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif;
+    user-select: none;
+  }
+  #tabs {
+    display: flex; align-items: flex-end; gap: 2px;
+    height: 30px; padding: 3px 6px 0; overflow-x: auto; overflow-y: hidden;
+    background: #0a110e; scrollbar-width: none;
+  }
+  #tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    display: flex; align-items: center; gap: 4px; flex: 0 0 auto;
+    max-width: 220px; height: 27px; padding: 0 4px 0 9px;
+    border: 1px solid rgba(61, 220, 151, .16); border-bottom: none;
+    border-radius: 7px 7px 0 0; background: #101a15;
+    color: #7fae99; cursor: pointer; white-space: nowrap;
+  }
+  .tab:hover { background: #16241d; }
+  .tab.on { background: #16241d; color: #d8ffe9; border-color: rgba(61, 220, 151, .38); }
+  .tab .t { overflow: hidden; text-overflow: ellipsis; max-width: 168px; }
+  .tab .x {
+    flex: none; width: 15px; height: 15px; line-height: 13px; text-align: center;
+    border-radius: 4px; color: #6b8f7e; font-size: 13px;
+  }
+  .tab .x:hover { background: rgba(255, 90, 90, .22); color: #ffb3b3; }
+  #plus {
+    flex: none; width: 24px; height: 24px; margin-left: 2px; margin-bottom: 1px;
+    border: 1px solid rgba(61, 220, 151, .2); border-radius: 6px;
+    background: transparent; color: #8ff0c2; font-size: 15px; line-height: 1; cursor: pointer;
+  }
+  #plus:hover { background: #16241d; }
+  #bar {
+    display: flex; align-items: center; gap: 5px; height: 38px; padding: 4px 8px;
+    background: #101a15; border-top: 1px solid rgba(61, 220, 151, .18);
+    border-bottom: 1px solid rgba(61, 220, 151, .1);
+  }
+  #bar button {
+    flex: none; width: 27px; height: 26px; padding: 0;
+    border: 1px solid rgba(61, 220, 151, .24); border-radius: 6px;
+    background: #12201a; color: #8ff0c2; font-size: 13px; line-height: 1; cursor: pointer;
+  }
+  #bar button:hover { background: #1a2c23; }
+  #bar button:disabled { opacity: .35; cursor: default; }
+  #bar button.on {
+    border-color: rgba(61, 220, 151, .62); background: #17342a; color: #3ddc97;
+    box-shadow: inset 0 0 0 1px rgba(61, 220, 151, .18);
+  }
+  #url {
+    flex: 1 1 auto; min-width: 80px; height: 26px; padding: 0 9px;
+    border: 1px solid rgba(61, 220, 151, .22); border-radius: 6px;
+    background: #0b1310; color: #d8ffe9; font-size: 12px; outline: none; user-select: text;
+  }
+  #url:focus { border-color: rgba(61, 220, 151, .6); background: #0e1813; }
+  #hint { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; color: #4f7a68; font-size: 11px; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <div id="tabs"></div>
+  <div id="bar">
+    <button id="back" title="后退">←</button>
+    <button id="fwd" title="前进">→</button>
+    <button id="reload" title="刷新">⟳</button>
+    <button id="cap" title="抓包模式：把请求写成文本日志">◉</button>
+    <button id="log" title="查看抓包日志">▤</button>
+    <input id="url" spellcheck="false" placeholder="输入网址或搜索词，回车打开" />
+    <button id="go" title="打开">↵</button>
+    <span id="hint"></span>
+  </div>
+<script>
+(function () {
+  var tabsEl = document.getElementById('tabs');
+  var urlEl = document.getElementById('url');
+  var hintEl = document.getElementById('hint');
+  var capEl = document.getElementById('cap');
+  var logEl = document.getElementById('log');
+  var lastSig = '';
+  var editing = false;
+  var capOn = false;
+
+  function api(path) {
+    return fetch(path, { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return null; });
+  }
+
+  function render(st) {
+    if (!st || !st.tabs) return;
+    tabsEl.textContent = '';
+    st.tabs.forEach(function (t) {
+      var d = document.createElement('div');
+      d.className = 'tab' + (t.active ? ' on' : '');
+      d.title = t.url || '';
+      var s = document.createElement('span');
+      s.className = 't';
+      s.textContent = t.title || t.url || '新标签页';
+      var x = document.createElement('span');
+      x.className = 'x';
+      x.textContent = '×';
+      x.title = '关闭标签';
+      x.onclick = function (e) { e.stopPropagation(); api('/api/close?i=' + t.i); setTimeout(tick, 60); };
+      d.appendChild(s);
+      d.appendChild(x);
+      d.onclick = function () { api('/api/switch?i=' + t.i); setTimeout(tick, 60); };
+      tabsEl.appendChild(d);
+    });
+    var plus = document.createElement('button');
+    plus.id = 'plus';
+    plus.textContent = '+';
+    plus.title = '新建标签';
+    plus.onclick = function () { api('/api/new'); setTimeout(tick, 60); };
+    tabsEl.appendChild(plus);
+
+    if (!editing && st.active >= 0 && st.tabs[st.active]) {
+      if (document.activeElement !== urlEl) urlEl.value = st.tabs[st.active].url || '';
+    }
+    hintEl.textContent = st.tabs.length + ' 个标签';
+  }
+
+  // 抓包开关：按钮常亮表示正在记，标题上带已记录条数
+  function paintCap(st) {
+    capOn = !!(st && st.cap);
+    capEl.className = capOn ? 'on' : '';
+    capEl.title = capOn
+      ? '抓包中（已记录 ' + (st.capCount || 0) + ' 个请求），点击停止'
+      : '抓包模式：把请求写成文本日志';
+  }
+
+  function tick() {
+    api('/api/state').then(function (st) {
+      if (!st) { hintEl.textContent = '工具栏未连上'; return; }
+      paintCap(st);
+      var sig = JSON.stringify(st.tabs.map(function (t) { return [t.i, t.title, t.url, t.active]; }));
+      if (sig !== lastSig) { lastSig = sig; render(st); }
+    });
+  }
+
+  capEl.onclick = function () {
+    capEl.disabled = true;
+    api('/api/capture?on=' + (capOn ? '0' : '1')).then(function (st) {
+      capEl.disabled = false;
+      if (st && st.err) { hintEl.textContent = '开抓包失败：' + st.err; return; }
+      paintCap(st);
+      hintEl.textContent = capOn
+        ? '抓包已开始，日志写到本地文件'
+        : '抓包已停止';
+      setTimeout(tick, 200);
+    });
+  };
+
+  // 用新标签打开查看页，工具栏本身不动
+  logEl.onclick = function () {
+    api('/api/new?u=' + encodeURIComponent(location.origin + '/capture'));
+    setTimeout(tick, 300);
+  };
+
+  document.getElementById('back').onclick = function () { api('/api/back'); };
+  document.getElementById('fwd').onclick = function () { api('/api/fwd'); };
+  document.getElementById('reload').onclick = function () { api('/api/reload'); };
+  document.getElementById('go').onclick = function () { commit(); };
+
+  function commit() {
+    var v = urlEl.value.trim();
+    if (!v) return;
+    api('/api/go?u=' + encodeURIComponent(v));
+    urlEl.blur();
+    setTimeout(tick, 400);
+  }
+
+  urlEl.addEventListener('focus', function () { editing = true; urlEl.select(); });
+  urlEl.addEventListener('blur', function () { editing = false; });
+  urlEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); commit(); }
+    if (e.key === 'Escape') { urlEl.blur(); tick(); }
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if (e.target === urlEl) return;
+    if (e.key === 't' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); api('/api/new'); setTimeout(tick, 60); return; }
+    if (e.key === 'l' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); urlEl.focus(); return; }
+    if (e.key === 'w' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); api('/api/close'); setTimeout(tick, 60); return; }
+  });
+
+  tick();
+  setInterval(tick, 600);
+})();
+</script>
+</body>
+</html>

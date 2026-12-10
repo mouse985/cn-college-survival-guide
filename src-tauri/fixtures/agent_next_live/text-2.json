@@ -1,0 +1,7 @@
+{
+  "qid": "live-text-2",
+  "deliverable": "text",
+  "judge": "文字作答",
+  "content": "以「坚持与变通」为话题，写一篇不少于 600 字的议论文。要求观点明确，论据充分，结构完整。",
+  "expect_exit": "ok"
+}

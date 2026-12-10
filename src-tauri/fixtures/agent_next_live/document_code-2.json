@@ -1,0 +1,7 @@
+{
+  "qid": "live-doc-code-2",
+  "deliverable": "document_code",
+  "judge": "交代码运行截图并整理成 Word",
+  "content": "分别用 Python 实现冒泡排序和快速排序，对同一组 200 个随机整数排序并比较两者的运行时间，运行代码截图，把对比结论整理成 Word 文档提交，文档里要有运行结果截图。",
+  "expect_exit": "ok"
+}

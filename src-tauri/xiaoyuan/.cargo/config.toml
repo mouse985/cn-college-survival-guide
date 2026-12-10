@@ -1,0 +1,8 @@
+# mupdf-sys 用 bindgen 生成 FFI 绑定，bindgen 运行时需要 libclang。
+# 本机 libclang 来自 Visual Studio 自带的 LLVM（不是独立安装的 LLVM）。
+# 换机器时把这里改成对应路径；缺它时 mupdf-sys 会报 "Unable to find libclang"。
+[env]
+LIBCLANG_PATH = "D:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\Llvm\\x64\\bin"
+# MuPDF 的 CMakeLists 写的是旧版 cmake_minimum_required，CMake 4 会直接报错；
+# 这个变量把策略下限抬到 3.5，让旧工程按兼容模式配置。
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全配置：默认仍然禁止明文 HTTP（与 usesCleartextTraffic=false 一致）。
+
+  唯一例外是博思的 SSO 域名 sso.rencaiya.vip：
+  对方前端把登录地址硬编码为 http://sso.rencaiya.vip/user/login?redirect=...，
+  而它的 443 端口证书是 CN=*.iflysse.com（主机名不匹配）且请求会被服务器断开，
+  也就是说对方只提供 http 的登录页。正式包如果不放行这个域名的明文流量，
+  WebView 会直接抛 net::ERR_CLEARTEXT_NOT_PERMITTED，登录页打不开。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- 回环代理：腾讯视频 / B 站「青签直通播放」的解析、分片与播放页都由
+         Rust 起在本机 127.0.0.1 上，页面是 http，必须放行回环明文。
+         只放行 127.0.0.1 / localhost，不扩大任何外网明文权限。 -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">sso.rencaiya.vip</domain>
+    </domain-config>
+</network-security-config>

@@ -1,0 +1,66 @@
+{
+  "qid": "eval-doc-image-1",
+  "deliverable": "document_image",
+  "judge": "分析数据并整理成带图表的 Word 报告",
+  "content": "附件 sales.csv：按月汇总销售额并画柱状图，整理成 Word 报告提交。",
+  "expect": "ok",
+  "expect_exit": "ok",
+  "turns": [
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "file_name": "main.py",
+            "code": "import pandas as pd\nprint('revenue total 890')"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "markdown_to_docx",
+          "arguments": {
+            "file_name": "report.docx",
+            "markdown": "# 销售分析\n\n![趋势](fig-1.png)\n\n六个月合计 890，整体上升。"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "六个月合计销售额 890，整体呈上升趋势。"
+    },
+    {
+      "kind": "text",
+      "text": "六个月合计销售额 890，整体呈上升趋势。"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "{\"ok\":true,\"stdout\":\"revenue total 890\\n\",\"figures\":[\"fig-1.png\"]}",
+      "artifacts": [
+        {
+          "kind": "png",
+          "name": "fig-1.png",
+          "provisional": true
+        }
+      ]
+    },
+    {
+      "content": "{\"ok\":true,\"path\":\"report.docx\"}",
+      "artifacts": [
+        {
+          "kind": "docx",
+          "name": "report.docx",
+          "media": 1
+        }
+      ]
+    }
+  ]
+}

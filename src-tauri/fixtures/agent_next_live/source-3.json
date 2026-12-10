@@ -1,0 +1,7 @@
+{
+  "qid": "live-source-3",
+  "deliverable": "source",
+  "judge": "交源码文件",
+  "content": "实现函数 length_of_longest_substring(s: str) -> int，返回字符串中不含重复字符的最长子串的长度。例如 \"abcabcbb\" 返回 3（子串 \"abc\"），\"bbbbb\" 返回 1，\"pwwkew\" 返回 3。只交源码文件。",
+  "expect_exit": "ok"
+}

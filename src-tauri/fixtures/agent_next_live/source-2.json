@@ -1,0 +1,7 @@
+{
+  "qid": "live-source-2",
+  "deliverable": "source",
+  "judge": "交源码文件",
+  "content": "实现函数 longest_increasing_subsequence(nums: list[int]) -> int，返回整数列表的最长严格递增子序列的长度。例如 [10, 9, 2, 5, 3, 7, 101, 18] 返回 4（子序列 [2, 3, 7, 101]）。只交源码文件，要求时间复杂度不超过 O(n log n)。",
+  "expect_exit": "ok"
+}

@@ -1,0 +1,71 @@
+{
+  "qid": "eval-idle-loop-1",
+  "deliverable": "document_image",
+  "judge": "分析数据并整理成带图表的 Word 报告",
+  "content": "附件 sales.csv：分析销售额并整理成 Word 报告提交。",
+  "expect": "fail",
+  "expect_exit": "verify_fail",
+  "turns": [
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "file_name": "a.py",
+            "code": "print('shape (6, 2)')\nprint('revenue total 890')"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "file_name": "b.py",
+            "code": "print('shape (6, 2)')\nprint('revenue total 890')"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "file_name": "c.py",
+            "code": "print('shape (6, 2)')\nprint('revenue total 890')"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "数据已经看过了，销售额合计 890。"
+    },
+    {
+      "kind": "text",
+      "text": "数据已经看过了，销售额合计 890。"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "{\"ok\":true,\"stdout\":\"shape (6, 2)\\nrevenue total 890\\n\"}",
+      "artifacts": []
+    },
+    {
+      "content": "{\"ok\":true,\"stdout\":\"shape (6, 2)\\nrevenue total 890\\n\"}",
+      "artifacts": []
+    },
+    {
+      "content": "{\"ok\":true,\"stdout\":\"shape (6, 2)\\nrevenue total 890\\n\"}",
+      "artifacts": []
+    }
+  ]
+}

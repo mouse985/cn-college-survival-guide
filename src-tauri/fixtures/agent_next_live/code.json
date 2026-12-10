@@ -1,0 +1,7 @@
+{
+  "qid": "live-code-1",
+  "deliverable": "code",
+  "judge": "交代码与运行结果的截图",
+  "content": "写一个 Python 程序，统计 1 到 1000 之间所有偶数的和并打印结果，交代码和运行结果截图。",
+  "expect_exit": "ok"
+}

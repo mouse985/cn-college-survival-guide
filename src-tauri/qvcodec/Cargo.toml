@@ -1,0 +1,19 @@
+[package]
+name = "qvcodec"
+version = "0.1.0"
+edition = "2021"
+description = "Qingqian self-developed pure-Rust video codec for low-latency screen streaming"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "qvcodec"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qbench"
+path = "src/bin/qbench.rs"
+
+# 硬约束：本 crate 不依赖任何第三方 crate（包括 libc / rayon / simd 库）。
+# 内存映射、系统计时、CPU 特性探测全部用 std + 手写 FFI 完成。
+[dependencies]

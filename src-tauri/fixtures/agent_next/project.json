@@ -1,0 +1,110 @@
+{
+  "qid": "eval-project-1",
+  "deliverable": "project",
+  "judge": "交代码工程和实验报告",
+  "content": "按老师附件要求实现一个学生成绩统计程序，交源码 zip 和实验报告（报告里要有代码与运行结果截图）。",
+  "expect": "ok",
+  "expect_exit": "ok",
+  "turns": [
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "arguments": {
+            "file_name": "main.py",
+            "content": "scores = [88, 92, 79, 95]\nprint('average', sum(scores) / len(scores))"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "file_name": "main.py",
+            "code": "scores = [88, 92, 79, 95]\nprint('average', sum(scores) / len(scores))"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "code_shot",
+          "arguments": {
+            "file": "main.py"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "markdown_to_docx",
+          "arguments": {
+            "file_name": "实验报告.docx",
+            "markdown": "# 学生成绩统计实验报告\n\n## 设计思路\n\n读取成绩列表，计算平均值并输出。\n\n## 运行结果\n\n![代码](code-shot-code.png)\n\n图 1 代码\n\n![运行结果](code-shot-terminal.png)\n\n图 2 运行结果\n\n平均分为 88.5。"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "程序实现了成绩平均分统计，四名学生的平均分为 88.5。"
+    },
+    {
+      "kind": "text",
+      "text": "程序实现了成绩平均分统计，四名学生的平均分为 88.5。"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "{\"ok\":true,\"file\":\"main.py\",\"bytes\":72}",
+      "artifacts": [
+        {
+          "kind": "source",
+          "name": "main.py",
+          "provisional": true
+        }
+      ]
+    },
+    {
+      "content": "{\"ok\":true,\"stdout\":\"average 88.5\\n\"}",
+      "artifacts": []
+    },
+    {
+      "content": "{\"ok\":true,\"roles\":{\"code\":\"code-shot-code.png\",\"terminal\":\"code-shot-terminal.png\"}}",
+      "artifacts": [
+        {
+          "kind": "png",
+          "name": "code-shot-code.png",
+          "provisional": false
+        },
+        {
+          "kind": "png",
+          "name": "code-shot-terminal.png",
+          "provisional": false
+        }
+      ]
+    },
+    {
+      "content": "{\"ok\":true,\"path\":\"实验报告.docx\"}",
+      "artifacts": [
+        {
+          "kind": "docx",
+          "name": "实验报告.docx",
+          "media": 2
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "qid": "live-image-2",
+  "deliverable": "image",
+  "judge": "交运行结果图片",
+  "content": "在同一直角坐标系中画出 y = x^2 与 y = 2x + 1 在区间 [-3, 3] 上的图像，标注交点，交图片提交。",
+  "expect_exit": "ok"
+}

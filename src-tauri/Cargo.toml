@@ -1,0 +1,180 @@
+[package]
+name = "qingqian"
+version = "1.0.9"
+description = "多账号学习通签到助手"
+authors = ["qingqian"]
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This only seems to be an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "qingqian_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# 生产构建开关：启用后 Tauri 用内嵌资源 + 自定义协议（tauri://localhost）提供前端；
+# 不启用时 tauri 的 build.rs 会把 dev 判为 true，窗口改去请求 devUrl（localhost:1420）。
+# `npx tauri build` 会自动带上它，直接用 cargo build 时必须手动加 --features custom-protocol。
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["unstable", "tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# charset：网页工具要抓的百科/文档站大量是 GBK/GB2312，没有它 reqwest 只能按 UTF-8 解出乱码，
+# 白白多一条「升到 headless 渲染」的降级链
+# stream：主观题循环要逐 token 读 SSE（悬浮窗实时展示 AGENT 输出）
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "multipart", "charset", "stream"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }
+thiserror = "2"
+# 签到监控按「开始/结束时间窗口」判定进行中，需要本地时间格式化
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = "0.22"
+# node.video.qq.com 的 float_vinfo2 是 GBK 编码，reqwest 的 charset 特性只认 Content-Type 里声明的编码，
+# 该接口没声明，只能自己按 GBK 解
+encoding_rs = "0.8"
+# 卡片 SSR 里的视频文件名是百分号编码，展示前需要解码
+percent-encoding = "2"
+# 学时上报的 enc 签名
+md-5 = "0.10"
+# otherInfo / attDurationEnc 是 base64 风格参数，必须正确编码再拼进查询串
+urlencoding = "2"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+# 本地凭证加密：AES-256-GCM + 随机 nonce
+aes-gcm = "0.10"
+getrandom = "0.2"
+# AK 乱序置换的种子派生
+sha2 = "0.10"
+# 百度 AK 解析：从 script src 的 query 里安全取 ak
+url = "2"
+# 日志脱敏：统一抹掉日志里可能出现的 Key / Bearer / token 查询参数
+regex = "1"
+# 题面图片直传多模态模型：下载后按最长边缩放并转 JPEG
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# 作业页/卡片 description 的 HTML 解析（题目块、选项、隐藏字段）
+scraper = "0.21"
+tauri-plugin-mock-location = { path = "plugins/mock-location" }
+docx-rs = "0.4.22"
+# 生成 docx 后重打包一次：docx-rs 没有 creator 设置项，文档属性里会留 "unknown"，
+# 这个库负责把那一处清空（顺带单测也用它解包检查 XML）
+zip = { version = "8", default-features = false, features = ["deflate"] }
+pulldown-cmark = "0.13.6"
+# 博思主观作业的老师附件多是 PDF：要把要求原文抽出来喂给模型，
+# 否则只能看着文件名编内容。纯 Rust 实现，安卓目标同样能编
+pdf-extract = "0.8"
+# 校园手写稿：解析器（docx→页面栅格/行位）+ 转换器（栅格→手写稿）。
+# 桌面端走 Word COM + MuPDF；安卓端在 xiaoyuan 内部切成纯 Rust docx 解析，
+# mupdf 依赖只挂在非安卓目标上，所以这里可以全平台依赖。
+xiaoyuan = { path = "xiaoyuan" }
+
+# Android 桌面端之外的第二个进程（:core）通过 JNI 调进 Rust：
+# Kotlin 侧 `System.loadLibrary("qingqian_lib")` + `external fun`，这里必须直接依赖
+# jni crate 才能拿到 JNIEnv / JString / JClass 这些 ABI 类型。
+# 只挂在 android target 上，桌面端编译不引入它。
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+# Windows 桌面端：给内嵌 WebView2 注入账号 Cookie（验证码页必须带同一会话），
+# ShellExecuteW 用来把外部链接交给系统默认浏览器；
+# CryptProtectData/DPAPI 用来把本地凭证绑定到「当前用户 + 本机」。
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Security_Cryptography",
+    # 面试助手主控的屏幕帧：GDI BitBlt 抓全屏一帧
+    "Win32_Graphics_Gdi",
+    # 广告拦截要用 WebView2 的 CreateWebResourceResponse，它的第一个参数是
+    # COM 的 IStream（可为 None），返回的 URI 也要用 CoTaskMemFree 释放
+    "Win32_System_Com",
+    # 系统级定位探测：判断当前进程是否提权（TokenElevation），
+    # 读取 MSIX 包身份（GetCurrentPackageFullName/Path），
+    # 以及读注册表拿 Windows 版本。
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Registry",
+    # 官方系统级位置覆盖：Windows.Devices.Geolocation.Provider（LAF 受限）
+    "Devices_Geolocation",
+    "Devices_Geolocation_Provider",
+] }
+# 远程面试助手的「电脑音频采集」：wasapi 提供系统声音环回（Render 设备用 Capture 方向）
+wasapi = "0.27"
+# sonora 是 WebRTC 音频处理（AEC3 回声消除）的纯 Rust 移植：
+# 不需要 MSVC/CMake 编译 C++，也不用额外分发 DLL。
+sonora = "0.2"
+# 桌面端起签到提醒的系统通知
+tauri-plugin-notification = "2"
+
+# 桌面端的设备密钥：安卓有 AndroidKeyStore，桌面只能用软件 RSA，
+# 私钥再用 DPAPI 封起来。只挂在非安卓 target 上，APK 不引入这套依赖。
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rsa = { version = "0.9", features = ["sha2"] }
+sha1 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+# 导入文档时弹原生文件选择框（不引入 Tauri dialog 插件，避免额外权限配置）
+rfd = "0.15"
+
+# Linux 桌面端：系统通知。lib.rs 在 not(android) 下统一调用它，
+# 而该 crate 原本只挂在 windows 块，Linux 目标会找不到。
+# 只新增这一块，不改动上面的 windows 依赖。
+[target.'cfg(target_os = "linux")'.dependencies]
+tauri-plugin-notification = "2"
+
+
+# debug 包剥离调试符号，避免 .so 里塞满符号表把安装包撑到上百 MB
+[profile.dev]
+strip = "debuginfo"
+# 不生成调试信息：mupdf-sys 依据 DEBUG 选 Msbuild 的 Debug/Release 配置，
+# Debug 版用 /MDd（调试 CRT），与 Rust 侧 CRT 冲突（LNK2005）；dev 本来就要
+# 剥掉符号，这里直接关掉调试信息，让 MuPDF 走 Release（/MD）。
+debug = false
+# opt-level 1：热循环（文档解析/栅格化）进实时预算，同时保住增量编译速度。
+opt-level = 1
+# 与 release 同一个必须二选一的问题：MuPDF 的 MSVC 静态库带 /GL（LTCG），
+# link.exe 见到就重启 LTCG；而 dev 默认开增量编译，增量产物里的 .llvm.*
+# 符号会被 LTCG 判成无法解析（LNK2001 一屏、LNK1120）。这里同样关掉增量。
+incremental = false
+
+[profile.dev.build-override]
+# 构建脚本同样不需要调试信息（mupdf-sys 的 DEBUG 环境变量来自这里）
+debug = false
+
+# Read the optimization guideline for more details:
+# https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+# ThinLTO 而不是 fat LTO：fat 会把整个 crate 合成一个模块，优化和链接
+# 只剩单线程，是整条打包链最长的串行段（增核无用）。thin 把优化拆成按
+# CGU 的若干小任务并行跑，链接时间通常降到三分之一以内，产物性能/体积
+# 与 fat 的差距在 1~3%（LLVM / Chromium 的官方发布构建也是 thin）。
+lto = "thin"
+# 与 thin 配合：CGU 越多并行度越高；跨 CGU 的内联由 ThinLTO 自己补
+codegen-units = 16
+opt-level = 3
+# 关闭增量编译：MSVC 的 mupdf 静态库带 /GL（LTCG），link.exe 见到就重启
+# 为 /LTCG；而 release 又是 ThinLTO，增量产物里的 .llvm.* 符号会被 LTCG 判成
+# 无法解析（LNK2001 一屏）。两者必须二选一，这里保 LTO、关增量。
+debug = false
+incremental = false
+# 不用 abort：abort 让进程在 panic 瞬间消失（SIGABRT），AMS 记 isCrashing=false，
+# 没有任何可读现场——2026-11-06 排查「进程整条消失」时，这条路和真正的死因混在一起
+# 无法区分。unwind 至少让 panic 先经过 hook（见 lib.rs 的 install_panic_hook），
+# 把消息与文件行号落进 study_diag.log。注意跨 JNI 边界仍会按 Rust 规则终止，
+# 这里要的是「留下现场」，不是「让进程继续跑」。
+panic = "unwind"
+strip = true
+
+# 让本包成为 workspace 根。
+[workspace]
+# qvcodec 是零依赖的自研视频编解码器 crate，独立成 workspace 成员，
+# 这样 `cargo check -p qvcodec` 不会牵动本体的依赖树。
+members = ["qvcodec"]

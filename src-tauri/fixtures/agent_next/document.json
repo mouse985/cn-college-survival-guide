@@ -1,0 +1,43 @@
+{
+  "qid": "eval-document-1",
+  "deliverable": "document",
+  "judge": "整理成 Word 文档提交",
+  "content": "介绍青签的主要功能，整理成 Word 文档提交。",
+  "expect": "ok",
+  "expect_exit": "ok",
+  "turns": [
+    {
+      "kind": "chat",
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "markdown_to_docx",
+          "arguments": {
+            "file_name": "青签介绍.docx",
+            "markdown": "# 青签的主要功能\n\n青签是一款面向学生的签到与学习辅助工具，主要提供自动签到、课程提醒与作业辅助三类能力。\n\n## 自动签到\n\n支持按课程表定时签到，覆盖定位签到、二维码签到等常见形式。\n\n## 课程提醒\n\n把当天课程与待办集中展示，避免错过上课时间。\n\n## 作业辅助\n\n把题目整理后给出可提交的答案，减少重复劳动。"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "青签主要提供自动签到、课程提醒和作业辅助三类功能，覆盖学生日常学习中最耗时的环节。"
+    },
+    {
+      "kind": "text",
+      "text": "青签主要提供自动签到、课程提醒和作业辅助三类功能，覆盖学生日常学习中最耗时的环节。"
+    }
+  ],
+  "tool_results": [
+    {
+      "content": "{\"ok\":true,\"path\":\"青签介绍.docx\"}",
+      "artifacts": [
+        {
+          "kind": "docx",
+          "name": "青签介绍.docx",
+          "media": 0
+        }
+      ]
+    }
+  ]
+}

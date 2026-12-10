@@ -1,0 +1,83 @@
+//! 代看队列缓存：study_queue.json
+//!
+//! 只缓存「每个任务点已经上报到第几秒」，不缓存任何凭证。
+//! 软件关掉后重开，`start_study_queue` 会用这份进度作为续跑起点，
+//! 所以「下次一键代看」不用从头再挂一遍。
+//!
+//! 真正的完成状态永远以卡片 `isPassed` 为准，这里的进度只是断点提示。
+
+use crate::error::{AppError, Result};
+use crate::models::{ReportChannel, StudyQueueItem};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct QueueFile {
+    pub queues: Vec<StoredQueue>,
+}
+
+/// 一门课的队列缓存
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct StoredQueue {
+    pub uid: String,
+    pub course_id: i64,
+    pub class_id: i64,
+    pub course_name: String,
+    pub items: Vec<StudyQueueItem>,
+    /// 课程 `cpi`，重建队列时必需；旧缓存没有这一项时为 None
+    pub cpi: Option<i64>,
+    /// 本条队列的上报通道；旧缓存为 None
+    pub channel: Option<ReportChannel>,
+    /// 本条队列的播放倍速；旧缓存为 None
+    pub speed: Option<f64>,
+    /// 最近一次写入，unix 秒
+    pub saved_at: i64,
+}
+
+#[derive(Clone)]
+pub struct QueueStore {
+    path: PathBuf,
+}
+
+impl QueueStore {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            path: dir.join("study_queue.json"),
+        }
+    }
+
+    pub fn load(&self) -> Result<QueueFile> {
+        if !self.path.exists() {
+            return Ok(QueueFile::default());
+        }
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|e| AppError::Store(format!("读取 {} 失败: {e}", self.path.display())))?;
+        serde_json::from_str(&text)
+            .map_err(|e| AppError::Store(format!("解析 {} 失败: {e}", self.path.display())))
+    }
+
+    pub fn save(&self, data: &QueueFile) -> Result<()> {
+        let text = serde_json::to_string_pretty(data)
+            .map_err(|e| AppError::Store(format!("序列化代看队列失败: {e}")))?;
+        std::fs::write(&self.path, text)
+            .map_err(|e| AppError::Store(format!("写入 {} 失败: {e}", self.path.display())))
+    }
+
+    /// 覆盖写入一门课的队列（同一账号 + 课程 + 教学班视为同一门课）
+    pub fn put(&self, queue: StoredQueue) -> Result<()> {
+        let mut file = self.load()?;
+        file.queues.retain(|q| {
+            !(q.uid == queue.uid && q.course_id == queue.course_id && q.class_id == queue.class_id)
+        });
+        file.queues.push(queue);
+        self.save(&file)
+    }
+
+    pub fn get(&self, uid: &str, course_id: i64, class_id: i64) -> Result<Option<StoredQueue>> {
+        Ok(self
+            .load()?
+            .queues
+            .into_iter()
+            .find(|q| q.uid == uid && q.course_id == course_id && q.class_id == class_id))
+    }
+}

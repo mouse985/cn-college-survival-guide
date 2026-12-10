@@ -1,0 +1,7 @@
+{
+  "qid": "live-document-1",
+  "deliverable": "document",
+  "judge": "整理成 Word 文档提交",
+  "content": "请介绍青签这款学习辅助工具的主要功能，并说明它适合什么场景使用。整理成 Word 文档提交。",
+  "expect_exit": "ok"
+}

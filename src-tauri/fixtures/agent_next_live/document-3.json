@@ -1,0 +1,7 @@
+{
+  "qid": "live-document-3",
+  "deliverable": "document",
+  "judge": "整理成 Word 文档提交",
+  "content": "写一篇题为《函数思想在生活中的应用》的说明文，不少于 800 字，举至少三个生活实例说明函数思想如何帮助人们分析问题，整理成 Word 提交。",
+  "expect_exit": "ok"
+}

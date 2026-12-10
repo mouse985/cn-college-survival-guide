@@ -1,0 +1,10 @@
+{
+  "qid": "live-doc-code-1",
+  "deliverable": "document_code",
+  "judge": "把代码和运行结果截图整理到 Word 提交",
+  "content": "附件 score.csv 是 8 名学生的成绩。请用 Python 计算平均分并画出成绩柱状图，把代码、运行结果截图和图表整理进 Word 报告提交。",
+  "files": {
+    "score.csv": "name,score\n张伟,85\n李娜,92\n王强,78\n刘洋,88\n陈静,95\n杨磊,73\n赵敏,90\n周涛,81\n"
+  },
+  "expect_exit": "ok"
+}

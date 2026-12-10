@@ -1,0 +1,133 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# 开发期抓包与账号样本：含手机 token、Cookie、抓包日志、逆向工具
+.capture/
+# 本地密钥与个人配置
+*.local.json
+keystore.properties
+# Android 签名密钥：泄露 = 任何人可冒充签名发布更新，绝不入库
+*.jks
+/src-tauri/gen/android/keystore/
+# Gradle 本机路径
+local.properties
+
+# 内部工程副本与服务器代码：非本仓库发布内容
+/moonlight-pc-desk/
+/lab/
+/图/
+*.docx
+/AGENTS.md
+# 手写引擎设计稿：不公开
+/src-tauri/xiaoyuan/design/
+# 学术探针脚本：不公开
+/xueshu/
+# WiFi 实验脚本：不公开
+/src-tauri/WIFI/
+# scripts 只保留构建/运行必需（Python 沙箱外壳、安卓构建脚本），
+# 抓包（android-capture）、探针（probe_*、cdp、selftest）一律不公开
+/scripts/*
+!/scripts/python/
+!/scripts/android-build.py
+
+# 打包产物（build_packages.py 输出）
+packages/
+
+# 加密建库工具（内含密钥）与字库源数据：不进入公开仓库
+/tools/
+/src-tauri/data/xiaoyuan/synth/
+/src-tauri/data/xiaoyuan/synth2/
+/src-tauri/data/xiaoyuan/dirt/
+
+# 非运行时目录：文档、设计稿、抓包/截图/证据、后端与第三方工程、构建输出
+/docs/
+/deta/
+/design/
+/evidence/
+/screenshots/
+/.screenshots/
+/capture/
+/moonlight/
+/site/
+/server/
+/target/
+/src-tauri/target/
+__pycache__/
+**/__pycache__/
+/.trae/
+/.trae-html-share-packages/
+/.workbuddy/
+/.memsearch/
+
+# 根目录临时脚本、抓包与调试产物
+/build_desktop.py
+/build_linux.py
+/build_packages.py
+/build_dirt_library.py
+/build_glyphs.py
+/make_dirt_candidates.py
+/rebuild_strokes.py
+/dev.py
+/dev_debug.py
+/dev_mobile.py
+/cmd_wechat.rs
+/glyph-todo.csv
+download*.devtools
+/*.png
+/*.txt
+/overlay-design.html
+/界面重构设计稿.html
+/面试助手控制台设计稿.html
+/post.md
+/post-crlf.md
+/后端服务器.md
+/后端服务开发文档.md
+/补天-用户枚举漏洞报告.md
+/补天-验证码接口无频率限制.md
+/青签-1.0.1-发布声明.md
+/TCP+UDP远程控制方案可行性与成本分析.md
+
+# Android 端 Python 环境与 jniLibs：Chaquopy / Gradle 构建期生成（体积大，不提交）
+src-tauri/gen/android/app/src/main/assets/pyroot/
+src-tauri/gen/android/app/src/main/jniLibs/
+# 桌面端 Python 运行时（resources/python）是随源码分发的运行资产：
+# 缺了它，智能体的 run_python 与 DOCX / PNG 交付全部失效——必须进仓库
+# 运行时解包缓存（Termux .deb / PyPI wheel，构建期中间产物）
+.termux/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Android / Gradle 本机构建产物（路径超长且可重新生成）
+/src-tauri/gen/android/.gradle/
+/src-tauri/gen/android/app/build/
+/src-tauri/gen/android/buildSrc/.gradle/
+/src-tauri/gen/android/buildSrc/build/
+/src-tauri/plugins/*/android/.gradle/
+/src-tauri/plugins/*/android/build/
+/src-tauri/plugins/*/android/.tauri/tauri-api/build/
+
+# 各子 crate / 第三方库自己的构建产物（rq-kernel、xiaoyuan 等）
+**/target/
+
+# Android 打包用的资源快照：由 src-tauri/data 同步过去，不入库避免重复
+/src-tauri/gen/android/app/src/main/assets/data/

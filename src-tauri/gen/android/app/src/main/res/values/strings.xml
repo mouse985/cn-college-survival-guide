@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">"青签"</string>
+    <string name="main_activity_title">"青签"</string>
+    <string name="platform_web_title">"人才呀博思 2.0"</string>
+    <string name="platform_web_captcha_title">"安全验证"</string>
+    <string name="platform_web_browse_title">"内置浏览器"</string>
+    <string name="platform_web_back">"返回"</string>
+    <string name="platform_web_refresh">"刷新"</string>
+    <string name="platform_web_close">"关闭"</string>
+</resources>

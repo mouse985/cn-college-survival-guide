@@ -1,0 +1,7 @@
+{
+  "qid": "live-source-1",
+  "deliverable": "source",
+  "judge": "页面自带代码编辑器，提交物是源码",
+  "content": "在线编程题：读入 n 个整数，输出它们的和。用 C 语言实现，输入输出使用标准 IO，不使用任何第三方库。",
+  "expect_exit": "ok"
+}

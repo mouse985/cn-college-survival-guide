@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 通知栏小图标必须是纯 alpha 单色图形，用彩色 launcher 图标会被系统渲染成白块 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M9.6,16.8l-4.5,-4.5 1.7,-1.7 2.8,2.8 7.7,-7.7 1.7,1.7z" />
+</vector>

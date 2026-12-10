@@ -1,0 +1,7 @@
+{
+  "qid": "live-code-3",
+  "deliverable": "code",
+  "judge": "交运行结果图片",
+  "content": "用 Python 求 1000 以内的全部素数，并找出其中所有的回文素数（正读反读都相同的素数，如 131）。输出这两组结果并运行验证。",
+  "expect_exit": "ok"
+}

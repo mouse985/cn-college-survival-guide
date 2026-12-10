@@ -1,0 +1,23 @@
+[package]
+name = "tauri-plugin-mock-location"
+version = "0.1.0"
+authors = ["qingqian"]
+description = "位置能力：Android 注入系统 GPS；Windows 读真实定位并保存模拟坐标供内置浏览器覆盖"
+edition = "2024"
+links = "tauri-plugin-mock-location"
+
+[dependencies]
+tauri = { version = "2" }
+serde = "1"
+serde_json = "1"
+thiserror = "2"
+
+# Windows 桌面端读系统定位：WinRT Geolocator。
+# 异步操作的类型在 windows-future 里，windows crate 只做 re-export 引用，
+# 要自己拿到 IAsyncOperation 必须直接依赖它。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Devices_Geolocation"] }
+windows-future = "0.3"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

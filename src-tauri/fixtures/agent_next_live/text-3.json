@@ -1,0 +1,7 @@
+{
+  "qid": "live-text-3",
+  "deliverable": "text",
+  "judge": "文字作答",
+  "content": "简述操作系统中进程与线程的区别，并说明为什么引入线程后程序并发效率会提高。要求分条作答，条理清晰。",
+  "expect_exit": "ok"
+}

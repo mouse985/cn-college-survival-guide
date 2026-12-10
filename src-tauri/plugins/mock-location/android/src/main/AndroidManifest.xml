@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- ColorOS 的 OplusHansManager 会把不持锁的后台进程冻结（LcdOn 也会发生），
+         注入服务必须持 PARTIAL_WAKE_LOCK 才能持续跑 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- ColorOS 16 会把「仅使用时允许」定位权限的进程在切后台后冻结（LocationFreezeProc），
+         注入线程随之停摆；必须声明并授予「始终允许」才能后台持续注入 -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 后台持续注入：ColorOS / MIUI 的冻结策略只认电池优化豁免，
+         该权限允许应用主动拉起系统「是否允许忽略电池优化」弹窗，由用户一次性允许 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 声明后才会出现在「开发者选项 → 模拟位置信息应用」选择列表中 -->
+    <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION" />
+
+    <!-- 包可见性（Android 11+）：允许查询并拉起学习通 -->
+    <queries>
+        <package android:name="com.chaoxing.mobile" />
+
+        <!-- 权限页跳转：Android 11+ 包可见性，不加则 resolveActivity 全为 null，
+             厂商显式组件永远选不中，会一路落回系统标准页 -->
+        <intent><action android:name="android.settings.DEVICE_INFO_SETTINGS" /></intent>
+        <intent><action android:name="android.settings.APPLICATION_DEVELOPMENT_SETTINGS" /></intent>
+        <package android:name="com.android.settings" />
+        <package android:name="com.samsung.android.settings" />
+        <package android:name="com.coloros.settings" />
+        <package android:name="com.vivo.settings" />
+        <package android:name="com.huawei.android.settings" />
+    </queries>
+
+    <application>
+        <!-- stopWithTask=false：用户从最近任务划掉应用时本服务不跟着停。
+             校园跑必须在这个时机继续注入（用户正切在跑步 App 里看轨迹），
+             是否真的停止只由用户点「停止」决定（见 MockLocationService.stop）。 -->
+        <service
+            android:name=".MockLocationService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="location" />
+
+        <!-- 注入唤醒看门狗：20 秒精确闹钟自续，进程被系统回收后由它把
+             注入服务重新拉起来（校园跑与静态注入共用）。必须与
+             MockLocationService 同进程——接收方要读服务实例的进程内静态量
+             （isRunning/routeActive），跨进程永远是 false。
+             精确闹钟权限（USE_EXACT_ALARM / SCHEDULE_EXACT_ALARM）已由 app 主
+             Manifest 声明，合并后生效，这里不重复声明。 -->
+        <receiver
+            android:name=".MockAlarmReceiver"
+            android:exported="false" />
+    </application>
+
+</manifest>

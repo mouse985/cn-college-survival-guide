@@ -1,0 +1,19 @@
+{
+  "qid": "eval-source-1",
+  "deliverable": "source",
+  "judge": "页面自带代码编辑器，提交物是源码",
+  "content": "在线编程题：读入 n 个整数，输出它们的和。用 C 语言补全 main 函数。",
+  "expect": "ok",
+  "expect_exit": "ok",
+  "turns": [
+    {
+      "kind": "text",
+      "text": "#include <stdio.h>\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) != 1) {\n        return 0;\n    }\n    long long sum = 0;\n    for (int i = 0; i < n; i++) {\n        long long value = 0;\n        if (scanf(\"%lld\", &value) != 1) {\n            return 0;\n        }\n        sum += value;\n    }\n    printf(\"%lld\\n\", sum);\n    return 0;\n}"
+    },
+    {
+      "kind": "text",
+      "text": "#include <stdio.h>\n\nint main(void) {\n    int n = 0;\n    if (scanf(\"%d\", &n) != 1) {\n        return 0;\n    }\n    long long sum = 0;\n    for (int i = 0; i < n; i++) {\n        long long value = 0;\n        if (scanf(\"%lld\", &value) != 1) {\n            return 0;\n        }\n        sum += value;\n    }\n    printf(\"%lld\\n\", sum);\n    return 0;\n}"
+    }
+  ],
+  "tool_results": []
+}
