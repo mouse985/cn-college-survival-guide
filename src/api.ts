@@ -3,6 +3,14 @@ import type {
   AccountInfo,
   AccountIssue,
   AiConfigView,
+  AddAiModelResult,
+  ModelKind,
+  PresetProvider,
+  ProbeOutcome,
+  RecheckResult,
+  Role,
+  ToolkitCatalogItem,
+  ToolToggles,
   AnswerQueueSnapshot,
   AuthStatus,
   CampusRunPoint,
@@ -38,6 +46,10 @@ import type {
   SurveyQueueSnapshot,
   SurveyStatus,
   SystemLocationReport,
+  NetBlockStatus,
+  NetBlockEntry,
+  NetBlockProcess,
+  NetBlockApp,
   VideoScanSnapshot,
   VideoTask,
   WorkScanEvent,
@@ -46,11 +58,11 @@ import type {
   WorkQueueSnapshot,
   ThinkingScopes,
   OverlayActivity,
+  WebAnswerTask,
   InterviewStatus,
   OverlayContent,
   AudioDeviceInfo,
   AudioDirection,
-  AgentKind,
   AnswerFlow,
   ContextEntry,
   IaConfigView,
@@ -60,6 +72,14 @@ import type {
   XiaoyuanBundle,
   XiaoyuanConvertResult,
   XiaoyuanPageRects,
+  ResearchConfigView,
+  ResearchEvent,
+  ResearchSessionMeta,
+  ResearchSessionEvent,
+  ResearchFsEntry,
+  ResearchModStatus,
+  ResearchModEvent,
+  AdGuardSnapshot,
 } from "./types";
 
 /**
@@ -286,6 +306,16 @@ export function listStudyQueues(): Promise<StudyQueueSnapshot[]> {
   return invoke<StudyQueueSnapshot[]>("list_study_queues");
 }
 
+/** 全部问卷队列快照（PC 悬浮窗轮询用） */
+export function listSurveyQueues(): Promise<SurveyQueueSnapshot[]> {
+  return invoke<SurveyQueueSnapshot[]>("list_survey_queues");
+}
+
+/** 全部随堂练习队列快照（PC 悬浮窗轮询用） */
+export function listQuizQueues(): Promise<QuizQueueSnapshot[]> {
+  return invoke<QuizQueueSnapshot[]>("list_quiz_queues");
+}
+
 /**
  * 自动扫描某门课的「作业/考试」列表
  *
@@ -469,13 +499,85 @@ export function getAiConfig(): Promise<AiConfigView> {
   return invoke<AiConfigView>("get_ai_config");
 }
 
-/** 保存 AI 配置；空 Key 直接报错，不做静默降级 */
-export function saveAiConfig(
+/** 服务商预设：添加模型与默认模型共用同一份后端数据 */
+export function modelPresets(): Promise<PresetProvider[]> {
+  return invoke<PresetProvider[]>("model_presets");
+}
+
+/** 能力自检：发真实最小请求，返回一次性凭证 probe_id 与逐项结果 */
+export function probeModelCaps(
+  kind: ModelKind,
+  provider: string,
+  modelId: string,
   apiKey: string,
-  baseUrl: string,
-  model: string,
+): Promise<ProbeOutcome> {
+  return invoke<ProbeOutcome>("probe_model_caps", { kind, provider, modelId, apiKey });
+}
+
+/** 自检通过后加入模型库并写入 Key */
+export function addAiModel(
+  kind: ModelKind,
+  provider: string,
+  modelId: string,
+  displayName: string,
+  apiKey: string,
+  probeId: string,
+): Promise<AddAiModelResult> {
+  return invoke<AddAiModelResult>("add_ai_model", {
+    kind,
+    provider,
+    modelId,
+    displayName,
+    apiKey,
+    probeId,
+  });
+}
+
+/** 给已有模型填入 / 替换 API Key（需带自检凭证） */
+export function setAiModelKey(
+  id: string,
+  apiKey: string,
+  probeId: string,
 ): Promise<AiConfigView> {
-  return invoke<AiConfigView>("save_ai_config", { apiKey, baseUrl, model });
+  return invoke<AiConfigView>("set_ai_model_key", { id, apiKey, probeId });
+}
+
+/** 重新探测模型能力 */
+export function recheckAiModel(id: string): Promise<RecheckResult> {
+  return invoke<RecheckResult>("recheck_ai_model", { id });
+}
+
+/** 移除模型（默认模型后端拒绝） */
+export function removeAiModel(id: string): Promise<AiConfigView> {
+  return invoke<AiConfigView>("remove_ai_model", { id });
+}
+
+/** 给角色绑定模型（类型 + 能力门槛由后端校验） */
+export function assignAiModel(role: Role, modelId: string | null): Promise<AiConfigView> {
+  return invoke<AiConfigView>("assign_ai_model", { role, modelId });
+}
+
+/** 开启 / 关闭多智能体共用 LLM，或切换来源 */
+export function saveSharedLlm(
+  pair: "solver" | "interview",
+  enabled: boolean,
+  source?: Role | null,
+): Promise<AiConfigView> {
+  return invoke<AiConfigView>("save_shared_llm", {
+    pair,
+    enabled,
+    source: source ?? null,
+  });
+}
+
+/** 工具目录（真实注册表，带默认开关） */
+export function toolkitCatalog(): Promise<ToolkitCatalogItem[]> {
+  return invoke<ToolkitCatalogItem[]>("toolkit_catalog");
+}
+
+/** 保存三个助手的工具开关 */
+export function saveAiToolToggles(toggles: ToolToggles): Promise<AiConfigView> {
+  return invoke<AiConfigView>("save_ai_tool_toggles", { toggles });
 }
 
 /**
@@ -503,6 +605,16 @@ export function checkAiBalance(): Promise<string> {
 /** 桌面端软件内悬浮窗：读取智能体动作与流式正文 */
 export function getOverlayActivity(): Promise<OverlayActivity> {
   return invoke<OverlayActivity>("get_overlay_activity");
+}
+
+/** 网页答题任务的在跑状态（PC 悬浮窗据此画「网页答题」卡；没有任务时 null） */
+export function getWebAnswerTask(): Promise<WebAnswerTask | null> {
+  return invoke<WebAnswerTask | null>("get_web_answer_task");
+}
+
+/** 停止网页答题：填答循环在本题结束后退出（正在写回的题会完整走完） */
+export function stopWebAnswer(): Promise<boolean> {
+  return invoke<boolean>("stop_web_answer");
 }
 
 /**
@@ -712,6 +824,51 @@ export function systemLocationElevateProbe(): Promise<SystemLocationReport> {
   return invoke<SystemLocationReport>("system_location_elevate_probe");
 }
 
+/** 禁网工具：提权状态 */
+export function netblockStatus(): Promise<NetBlockStatus> {
+  return invoke<NetBlockStatus>("netblock_status");
+}
+
+/** 禁网工具：弹系统文件框挑一个 exe */
+export function netblockPickExe(): Promise<string | null> {
+  return invoke<string | null>("netblock_pick_exe");
+}
+
+/** 禁网工具：运行中进程 */
+export function netblockListProcesses(): Promise<NetBlockProcess[]> {
+  return invoke<NetBlockProcess[]>("netblock_list_processes");
+}
+
+/** 禁网工具：已安装程序 */
+export function netblockListInstalled(): Promise<NetBlockApp[]> {
+  return invoke<NetBlockApp[]>("netblock_list_installed");
+}
+
+/** 禁网工具：已禁网清单 */
+export function netblockRules(): Promise<NetBlockEntry[]> {
+  return invoke<NetBlockEntry[]>("netblock_rules");
+}
+
+/** 禁网工具：禁网一个 exe（写 in/out 两条 block 规则） */
+export function netblockAdd(path: string, name?: string): Promise<NetBlockEntry> {
+  return invoke<NetBlockEntry>("netblock_add", { path, name: name ?? null });
+}
+
+/** 禁网工具：热开关（暂停 / 恢复，瞬时生效） */
+export function netblockToggle(id: string, enabled: boolean): Promise<void> {
+  return invoke("netblock_toggle", { id, enabled });
+}
+
+/** 禁网工具：移除禁网（删除两条规则，联网完全恢复） */
+export function netblockRemove(id: string): Promise<void> {
+  return invoke("netblock_remove", { id });
+}
+
+/** 禁网工具：以管理员身份重启应用 */
+export function netblockRelaunchElevated(): Promise<void> {
+  return invoke("netblock_relaunch_elevated");
+}
+
 /** 开启校园跑：GCJ02 折线 + 速度定义域（m/s），Rust 端转 WGS84 后注入 */
 export function startCampusRun(
   path: CampusRunPoint[],
@@ -809,6 +966,11 @@ export function stopRenCaiYaStudyQueue(
     uid,
     sopCourseId,
   });
+}
+
+/** 人才呀刷课：全部队列快照（PC 悬浮窗轮询用，此前悬浮窗上没有这张卡） */
+export function listRenCaiYaStudyQueues(): Promise<RenCaiYaStudyQueueSnapshot[]> {
+  return invoke<RenCaiYaStudyQueueSnapshot[]>("list_rencaiya_study_queues");
 }
 
 /** 博思课程详情：签到活动 + 任务 */
@@ -1180,26 +1342,50 @@ export function pythonEnv(): Promise<PyEnvView | null> {
   return invoke<PyEnvView | null>("python_env");
 }
 
-/** 安装依赖：已装过的包直接复用，不会重复下载 */
-export function installPythonPackages(packages: string[]): Promise<string> {
-  return invoke<string>("install_python_packages", { packages });
-}
+/* ── 终端（codex 执行栈 + 沙箱，仅桌面端；安卓命令返回 null / 报错） ─────── */
 
-/** 卸载依赖：按 wheel 的 RECORD 删文件，不按模块目录名猜 */
-export function uninstallPythonPackage(name: string): Promise<void> {
-  return invoke<void>("uninstall_python_package", { name });
-}
-
-/** 一次终端命令的结果 */
-export interface ShellOutput {
+/** 一次性执行回执 */
+export interface TerminalRunReceipt {
+  exit_code: number;
   stdout: string;
   stderr: string;
-  code: number;
+  timed_out: boolean;
+  duration_ms: number;
+  truncated: boolean;
 }
 
-/** 在共享依赖环境里执行一条命令（等价于激活虚拟环境后的终端） */
-export function runPythonEnvCommand(command: string): Promise<ShellOutput> {
-  return invoke<ShellOutput>("run_python_env_command", { command });
+/** 一次性执行：跑完拿输出，进程结束 */
+export function terminalRun(command: string, cwd: string, timeoutMs?: number): Promise<TerminalRunReceipt | null> {
+  return invoke<TerminalRunReceipt | null>("terminal_run", {
+    command,
+    cwd,
+    timeoutMs: timeoutMs ?? null,
+  });
+}
+
+/** 打开一个持久 PTY 会话：会话 id + 初始输出（提示符）；行列来自前端实际布局；安卓返回 null */
+export function terminalOpen(cwd: string, rows: number, cols: number): Promise<{ session_id: number; output: string } | null> {
+  return invoke<{ session_id: number; output: string } | null>("terminal_open", { cwd, rows, cols });
+}
+
+/** 窗口尺寸变化时同步 PTY 行列 */
+export function terminalResize(sessionId: number, rows: number, cols: number): Promise<void> {
+  return invoke<void>("terminal_resize", { sessionId, rows, cols });
+}
+
+/** 向会话喂输入（用户键入 / 粘贴）；纯写入，输出统一走 terminalRead 轮询 */
+export function terminalWrite(sessionId: number, stdin: string): Promise<void> {
+  return invoke<void>("terminal_write", { sessionId, stdin });
+}
+
+/** 拉走自上次以来的输出增量；安卓返回 null */
+export function terminalRead(sessionId: number): Promise<{ output: string; exited: boolean; exit_code: number | null } | null> {
+  return invoke<{ output: string; exited: boolean; exit_code: number | null } | null>("terminal_read", { sessionId });
+}
+
+/** 关闭会话（杀进程树） */
+export function terminalClose(sessionId: number): Promise<void> {
+  return invoke<void>("terminal_close", { sessionId });
 }
 
 /** 入口 7：一门课里的一场考试（学生口 task-list） */
@@ -1327,23 +1513,6 @@ export function iaConfigView(): Promise<IaConfigView> {
   return invoke<IaConfigView>("ia_config_view");
 }
 
-/**
- * 保存某个智能体的模型配置；apiKey 传空串 = 保留旧值
- */
-export function iaConfigSave(
-  kind: AgentKind,
-  baseUrl: string,
-  model: string,
-  apiKey: string,
-): Promise<IaConfigView> {
-  return invoke<IaConfigView>("ia_config_save", { kind, baseUrl, model, apiKey });
-}
-
-/** 连通测试：发一条极短消息，返回人类可读的耗时与模型回复 */
-export function iaTestModel(kind: AgentKind): Promise<string> {
-  return invoke<string>("ia_test_model", { kind });
-}
-
 /** 主上下文全量条目（智能体自动写入 + 用户备注） */
 export function iaContextView(): Promise<ContextEntry[]> {
   return invoke<ContextEntry[]>("ia_context_view");
@@ -1421,4 +1590,599 @@ export function xiaoyuanPreviewImage(bundleDir: string, page: number): Promise<s
 /** 校园撰写页窗口方向：安卓锁横屏 / 交还系统自动旋转，桌面端空操作 */
 export function xiaoyuanSetOrientation(orientation: "landscape" | "portrait"): Promise<void> {
   return invoke("xiaoyuan_set_orientation", { orientation });
+}
+
+/* ---------- 科研助手（src-tauri/src/research/） ---------- */
+
+/** 读取科研助手配置（模型走模型库，这里只有学术平台开关） */
+export function researchGetConfig(): Promise<ResearchConfigView> {
+  return invoke<ResearchConfigView>("research_get_config");
+}
+
+/** 保存科研助手启用的学术平台 */
+export function researchSaveSources(sources: string[]): Promise<ResearchConfigView> {
+  return invoke<ResearchConfigView>("research_save_sources", { sources });
+}
+
+/**
+ * 启动一次研究 会话：立即返回 session_id，过程经 Channel 推送 ResearchEvent。
+ * 必须先在设置页配好对话模型 Key。
+ * files：本次随消息的上传文件（researchUploadFile 的返回值），解析摘要进上下文、图片转多模态。
+ */
+export function researchChat(
+  need: string,
+  sessionId: string | null,
+  files: ResearchUploadInfo[],
+  onEvent: (event: ResearchEvent) => void,
+): Promise<string> {
+  const channel = new Channel<ResearchEvent>();
+  channel.onmessage = onEvent;
+  const refs = files.map((f) => ({
+    rel: f.rel,
+    kind: f.kind,
+    parsedRel: f.parsedRel ?? null,
+    chars: f.chars ?? 0,
+  }));
+  return invoke<string>("research_chat", { req: { need, sessionId, files: refs }, channel });
+}
+
+/**
+ * 重新附着到后端仍在运行的科研会话。
+ * 返回 running=false 表示该会话已结束（channel 不会再有事件）；true 时先收到 Attached 快照再收实时事件。
+ */
+export function researchAttach(
+  sessionId: string,
+  onEvent: (event: ResearchEvent) => void,
+): Promise<{ running: boolean }> {
+  const channel = new Channel<ResearchEvent>();
+  channel.onmessage = onEvent;
+  return invoke<{ running: boolean }>("research_attach", { sessionId, channel });
+}
+
+/** 上传文件返回信息：rel 是 workspace 相对路径（模型用），fsRel 是工程文件夹相对路径（预览/文件树用） */
+export interface ResearchUploadInfo {
+  rel: string;
+  fsRel: string;
+  name: string;
+  kind: string;
+  bytes: number;
+  parsedRel?: string | null;
+  chars?: number;
+  note?: string | null;
+  error?: string | null;
+}
+
+/**
+ * 上传一个文件到会话工作区（workspace/uploads/），并按格式解析：
+ * PDF/Word/PPT/xlsx/文本/压缩包出解析文本；图片转多模态；zip 自动解压。
+ * data 为 base64（可带 data: 前缀）。
+ */
+export function researchUploadFile(
+  sessionId: string,
+  filename: string,
+  data: string,
+): Promise<ResearchUploadInfo> {
+  return invoke("research_upload_file", { sessionId, filename, data });
+}
+
+/** 读文件为 data URL（文档面板图片预览）；rel 为工程文件夹相对路径 */
+export function researchReadDataUrl(sessionId: string, rel: string): Promise<{ dataUrl: string }> {
+  return invoke("research_read_data_url", { sessionId, rel });
+}
+
+/** 开放接口状态（设置页「开放接口」卡片）：端口 + 接入令牌 */
+export function researchOpenApiStatus(): Promise<{ running: boolean; port: number | null; token: string }> {
+  return invoke("research_open_api_status");
+}
+
+// ---------- 配置缺失主动提示（各智能体通用） ----------
+
+/** 后端 AppError::Config 序列化成的结构化对象：前端据此弹「配置 API」引导卡 */
+export interface NeedsSetup {
+  kind: string;
+  agent: string;
+  message: string;
+}
+
+/** 识别 invoke 错误里的配置缺失；其余错误返回 null（调用点保持原有字符串展示） */
+export function parseNeedsSetup(e: unknown): NeedsSetup | null {
+  if (e && typeof e === "object") {
+    const o = e as Record<string, unknown>;
+    if (o.kind === "needs-setup" && typeof o.agent === "string" && typeof o.message === "string") {
+      return { kind: "needs-setup", agent: o.agent, message: o.message };
+    }
+  }
+  return null;
+}
+
+/** 发全局「需要配置」事件：App.tsx 监听后弹引导卡，按钮跳对应智能体配置页 */
+export function notifyNeedsSetup(agent: string, message: string): void {
+  window.dispatchEvent(
+    new CustomEvent("qingqian:needs-setup", { detail: { agent, message } }),
+  );
+}
+
+/** 运行中事件只带字符串（工具失败文案），按文案约定识别配置缺失并引导 */
+export function textMentionsSetup(text: string): boolean {
+  return text.includes("还没有配置") || (text.includes("未配置") && /key|密钥/i.test(text));
+}
+
+/** 按需解析工作区表格文件（xlsx/xls）为结构化工作表（每表上限 500 行 × 60 列） */
+export function researchReadSheet(
+  sessionId: string,
+  rel: string,
+): Promise<{ sheets: { name: string; rows: string[][] }[]; truncated: string }> {
+  return invoke("research_read_sheet", { sessionId, rel });
+}
+
+/** 按需解析工作区文档（docx/pptx）为文本——智能体自己产出的文档没有 .parsed，预览走实时解析 */
+export function researchReadDocText(sessionId: string, rel: string): Promise<{ content: string; chars: number }> {
+  return invoke("research_read_doc_text", { sessionId, rel });
+}
+
+/** 停止指定会话（轮与轮之间生效） */
+export function researchStop(sessionId: string): Promise<void> {
+  return invoke("research_stop", { sessionId });
+}
+
+/** 会话列表（按更新时间倒序） */
+export function researchListSessions(): Promise<ResearchSessionMeta[]> {
+  return invoke<ResearchSessionMeta[]>("research_list_sessions");
+}
+
+/** 回放整个会话（jsonl 事件数组） */
+export function researchGetSession(sessionId: string): Promise<ResearchSessionEvent[]> {
+  return invoke<ResearchSessionEvent[]>("research_get_session", { sessionId });
+}
+
+/** 本会话文献池快照（研究面板；上下文按会话隔离） */
+/** 本会话持久笔记：研究设计 / 假设 / 论据与结论 / 关键灵感 */
+/** 工程文件夹：目录树（懒加载） */
+export function researchListDir(sessionId: string, rel: string): Promise<ResearchFsEntry[]> {
+  return invoke<ResearchFsEntry[]>("research_list_dir", { sessionId, rel });
+}
+
+export function researchReadFile(sessionId: string, rel: string): Promise<{ content: string; bytes: number; modified: number }> {
+  return invoke("research_read_file", { sessionId, rel });
+}
+
+export function researchWriteFile(sessionId: string, rel: string, content: string): Promise<{ ok: boolean }> {
+  return invoke("research_write_file", { sessionId, rel, content });
+}
+
+export function researchRenameFile(sessionId: string, rel: string, newName: string): Promise<void> {
+  return invoke("research_rename_file", { sessionId, rel, newName });
+}
+
+export function researchDeleteFile(sessionId: string, rel: string): Promise<void> {
+  return invoke("research_delete_file", { sessionId, rel });
+}
+
+/** 在系统资源管理器中定位该文件/目录 */
+export function researchReveal(sessionId: string, rel: string): Promise<void> {
+  return invoke("research_reveal", { sessionId, rel });
+}
+
+/* ---------- 项目沙箱（三级审批） ---------- */
+
+/** 当前审批模式：0 手动 / 1 自动 / 2 完全访问 */
+export function researchPermissionGet(): Promise<number> {
+  return invoke<number>("research_permission_get");
+}
+
+export function researchPermissionSet(mode: number): Promise<void> {
+  return invoke("research_permission_set", { mode });
+}
+
+/** 审批卡回填；返回 false = 该审批已不存在（超时或会话结束） */
+export function researchApprove(id: string, allow: boolean): Promise<boolean> {
+  return invoke<boolean>("research_approve", { id, allow });
+}
+
+/** 内嵌浏览器：子 webview 挂主窗口工具区（物理像素矩形） */
+export function researchWebAttach(x: number, y: number, w: number, h: number): Promise<void> {
+  return invoke("research_web_attach", { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+}
+
+export function researchWebBounds(x: number, y: number, w: number, h: number): Promise<void> {
+  return invoke("research_web_bounds", { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+}
+
+export function researchWebHide(): Promise<void> {
+  return invoke("research_web_hide");
+}
+
+export function researchWebDetach(): Promise<void> {
+  return invoke("research_web_detach");
+}
+
+export function researchWebNavigate(url: string): Promise<void> {
+  return invoke("research_web_navigate", { url });
+}
+
+export const researchWebBack = () => invoke<void>("research_web_back");
+export const researchWebForward = () => invoke<void>("research_web_forward");
+export const researchWebReload = () => invoke<void>("research_web_reload");
+
+/** 内嵌浏览器抓包：开关/查看页/状态（照内置浏览器 ◉▤ 的语义） */
+export interface ResearchCaptureStatus {
+  on: boolean;
+  count: number;
+  file: string;
+}
+
+export function researchWebCaptureToggle(on: boolean): Promise<void> {
+  return invoke("research_web_capture_toggle", { on });
+}
+
+export function researchWebCaptureOpen(): Promise<void> {
+  return invoke("research_web_capture_open");
+}
+
+export function researchWebCaptureStatus(): Promise<ResearchCaptureStatus> {
+  return invoke("research_web_capture_status");
+}
+
+export function researchRenameSession(sessionId: string, title: string): Promise<void> {
+  return invoke("research_rename_session", { sessionId, title });
+}
+
+export function researchPinSession(sessionId: string, pinned: boolean): Promise<void> {
+  return invoke("research_pin_session", { sessionId, pinned });
+}
+
+export function researchDeleteSession(sessionId: string): Promise<void> {
+  return invoke("research_delete_session", { sessionId });
+}
+
+/* ---------- 科研助手 · 模块管理（热安装 Lean 4 等） ---------- */
+
+/** 模块状态清单 */
+export function researchModStatus(): Promise<ResearchModStatus[]> {
+  return invoke<ResearchModStatus[]>("research_mod_status");
+}
+
+/**
+ * 热安装模块：独立线程下载 + 解压，过程事件（进度/日志/阶段）经 Channel 推送。
+ * 安装目录：<安装目录>/mod/<name>/，卸载器可一并清理。
+ */
+export function researchModInstall(
+  module: string,
+  onEvent: (event: ResearchModEvent) => void,
+): Promise<void> {
+  const channel = new Channel<ResearchModEvent>();
+  channel.onmessage = onEvent;
+  return invoke("research_mod_install", { module, channel });
+}
+
+/** 卸载模块（删除 <安装目录>/mod/<name>/） */
+export function researchModRemove(module: string): Promise<void> {
+  return invoke("research_mod_remove", { module });
+}
+
+/** 中断正在进行的安装（下载与解压之间生效） */
+export function researchModStop(module: string): Promise<void> {
+  return invoke("research_mod_stop", { module });
+}
+
+/** 安装日志尾部（打开日志面板时回填） */
+export function researchModLogs(module: string): Promise<string[]> {
+  return invoke<string[]>("research_mod_logs", { module });
+}
+
+/* ---------- 防广告守卫（仅安卓；桌面端返回固定空快照） ---------- */
+
+/** 设置、系统无障碍绑定状态与本机统计 */
+export function adguardSnapshot(): Promise<AdGuardSnapshot> {
+  return invoke<AdGuardSnapshot>("adguard_snapshot");
+}
+
+/**
+ * 保存防广告总开关。
+ * 只改青签自己的开关，不动系统无障碍绑定；未授权时由设置页继续显示引导。
+ */
+export function adguardSetEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
+  return invoke("adguard_set_enabled", { enabled });
+}
+
+/** 打开系统设置页：无障碍服务列表，或本应用详情页（受限设置入口） */
+export function adguardRequest(kind: "accessibility" | "appDetails"): Promise<void> {
+  return invoke("adguard_request", { kind });
+}
+
+/** 清空本机统计（不影响开关与规则） */
+export function adguardClearStats(): Promise<void> {
+  return invoke("adguard_clear_stats");
+}
+
+/* ---------- 知识库 / 知识图谱 ---------- */
+
+export interface KnowledgeKindCount {
+  kind: string;
+  documents: number;
+  chunks: number;
+}
+
+export interface KnowledgeStatus {
+  documents: number;
+  chunks: number;
+  graphNodes: number;
+  graphEdges: number;
+  embedModel: string | null;
+  configuredEmbedModel: string | null;
+  embedDim: number | null;
+  vectorChunks: number;
+  pendingVectors: number;
+  vectorsReady: boolean;
+  byKind: KnowledgeKindCount[];
+}
+
+export interface KnowledgeDocument {
+  id: string;
+  title: string;
+  authors: string;
+  year: number | null;
+  venue: string;
+  doi: string;
+  source: string;
+  contentHash: string;
+  status: string;
+  metaJson: string;
+  kind: string;
+  scope: string;
+  sessionId: string;
+  paperSig: string;
+  sourceUrl: string;
+  originalPath: string;
+}
+
+export interface KnowledgeChunk {
+  id: string;
+  docId: string;
+  ord: number;
+  section: string;
+  page: number | null;
+  text: string;
+  tokens: number;
+  paraStart: number | null;
+  paraEnd: number | null;
+}
+
+export interface LiteratureExcerpt {
+  docId: string;
+  title: string;
+  authors: string;
+  year: number | null;
+  venue: string;
+  doi: string;
+  source: string;
+  chunkId: string;
+  section: string;
+  page: number | null;
+  paraStart: number | null;
+  paraEnd: number | null;
+  text: string;
+  locator: string;
+  citationKey: string;
+  matchBasis: string;
+  score: number;
+}
+
+export interface KnowledgeGraphNode {
+  id: string;
+  nodeType: string;
+  name: string;
+  normName: string;
+  docId: string | null;
+  metaJson: string;
+  degree: number;
+}
+
+export interface KnowledgeGraphEdge {
+  id: string;
+  src: string;
+  dst: string;
+  relType: string;
+  evidenceChunkId: string | null;
+  evidenceText: string | null;
+  weight: number;
+  source: string;
+  metaJson: string;
+}
+
+export interface KnowledgeGraphView {
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+}
+
+export interface KnowledgeIngestSummary {
+  documents: number;
+  chunks: number;
+  embedded: number;
+  skipped: number;
+}
+
+export function knowledgeStatus(sessionId?: string): Promise<KnowledgeStatus> {
+  return invoke<KnowledgeStatus>("knowledge_status", { sessionId: sessionId || null });
+}
+
+export function clientDiag(tag: string, msg: string): void {
+  void invoke("client_diag", { tag, msg }).catch(() => {});
+}
+
+export function knowledgeDocuments(
+  kind?: string,
+  sessionId?: string,
+): Promise<KnowledgeDocument[]> {
+  return invoke<KnowledgeDocument[]>("knowledge_documents", {
+    kind: kind || null,
+    sessionId: sessionId || null,
+  });
+}
+
+export function knowledgeDocChunks(
+  docId: string,
+  sessionId?: string,
+): Promise<KnowledgeChunk[]> {
+  return invoke<KnowledgeChunk[]>("knowledge_doc_chunks", {
+    docId,
+    sessionId: sessionId || null,
+  });
+}
+
+export function knowledgeImport(
+  paths?: string[],
+  sessionId?: string,
+): Promise<KnowledgeIngestSummary> {
+  return invoke<KnowledgeIngestSummary>("knowledge_import", {
+    paths: paths ?? null,
+    sessionId: sessionId || null,
+  });
+}
+
+export function knowledgeAutoSync(sessionId: string): Promise<KnowledgeIngestSummary> {
+  return invoke<KnowledgeIngestSummary>("knowledge_auto_sync", { sessionId });
+}
+
+export function knowledgeSync(sessionId?: string): Promise<KnowledgeIngestSummary> {
+  return invoke<KnowledgeIngestSummary>("knowledge_sync", { sessionId: sessionId || null });
+}
+
+export function knowledgeReindex(sessionId?: string): Promise<KnowledgeIngestSummary> {
+  return invoke<KnowledgeIngestSummary>("knowledge_reindex", {
+    sessionId: sessionId || null,
+  });
+}
+
+export function knowledgeAutoIndex(sessionId?: string): Promise<KnowledgeIngestSummary> {
+  return invoke<KnowledgeIngestSummary>("knowledge_auto_index", {
+    sessionId: sessionId || null,
+  });
+}
+
+export function knowledgeSearch(params: {
+  query: string;
+  mode?: string;
+  limit?: number;
+  kinds?: string[];
+  sessionId?: string;
+}): Promise<LiteratureExcerpt[]> {
+  return invoke<LiteratureExcerpt[]>("knowledge_search", {
+    query: params.query,
+    mode: params.mode ?? null,
+    limit: params.limit ?? null,
+    kinds: params.kinds ?? null,
+    sessionId: params.sessionId ?? null,
+  });
+}
+
+export function knowledgeGraph(params?: {
+  center?: string;
+  depth?: number;
+  types?: string[];
+  limit?: number;
+  sessionId?: string;
+}): Promise<KnowledgeGraphView> {
+  return invoke<KnowledgeGraphView>("knowledge_graph", {
+    center: params?.center ?? null,
+    depth: params?.depth ?? null,
+    types: params?.types ?? null,
+    limit: params?.limit ?? null,
+    sessionId: params?.sessionId ?? null,
+  });
+}
+
+/* ---------- 上下文洞察（context_insights_*，字段以 Rust 投影为准） ---------- */
+
+export interface ContextInsightsStepTokens {
+  system: number;
+  user: number;
+  assistant: number;
+  tool: number;
+  reasoning: number;
+  estimatedTotal: number;
+}
+
+export interface ContextInsightsStepUsage {
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+}
+
+export interface ContextInsightsStepTool {
+  name: string;
+  callId: string;
+  durationMs: number;
+  ok: boolean;
+}
+
+export interface ContextInsightsStepEvent {
+  kind: string;
+  detail: string;
+  tokensDelta: number;
+}
+
+export interface ContextInsightsStepSnapshot {
+  schema: number;
+  tsMs: number;
+  sessionId: string;
+  turn: number;
+  step: number;
+  model: string;
+  tokens: ContextInsightsStepTokens;
+  usage: ContextInsightsStepUsage;
+  durationMs: number;
+  tools: ContextInsightsStepTool[];
+  events: ContextInsightsStepEvent[];
+}
+
+export type ContextInsightsPayload = unknown;
+
+export function contextInsightsOverview(range?: string): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_overview", { range: range ?? null });
+}
+
+export function contextInsightsSession(sessionId: string): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_session", { sessionId });
+}
+
+export function contextInsightsTimeline(
+  sessionId: string,
+  granularity?: string,
+  mode?: string,
+): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_timeline", {
+    sessionId,
+    granularity: granularity ?? null,
+    mode: mode ?? null,
+  });
+}
+
+export function contextInsightsBrowser(sessionId: string, step?: number): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_browser", { sessionId, step: step ?? null });
+}
+
+export function contextInsightsStepDetail(
+  sessionId: string,
+  step?: number,
+  category?: string,
+): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_step_detail", {
+    sessionId,
+    step: step ?? null,
+    category: category ?? null,
+  });
+}
+
+export function contextInsightsEvents(sessionId: string, filter?: string): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_events", { sessionId, filter: filter ?? null });
+}
+
+export function contextInsightsFileActivity(sessionId: string): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_file_activity", { sessionId });
+}
+
+export function contextInsightsCommands(sessionId: string): Promise<ContextInsightsPayload> {
+  return invoke("context_insights_commands", { sessionId });
 }

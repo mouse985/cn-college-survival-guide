@@ -24,10 +24,9 @@
       "content": "",
       "tool_calls": [
         {
-          "name": "run_python",
+          "name": "run_command",
           "arguments": {
-            "file_name": "main.py",
-            "code": "scores = [88, 92, 79, 95]\nprint('average', sum(scores) / len(scores))"
+            "command": "python main.py"
           }
         }
       ]
@@ -39,7 +38,8 @@
         {
           "name": "code_shot",
           "arguments": {
-            "file": "main.py"
+            "file": "main.py",
+            "output": "average 88.5"
           }
         }
       ]
@@ -78,11 +78,11 @@
       ]
     },
     {
-      "content": "{\"ok\":true,\"stdout\":\"average 88.5\\n\"}",
+      "content": "{\"ok\":true,\"exit_code\":0,\"timed_out\":false,\"truncated\":false,\"stdout\":\"average 88.5\\n\",\"elapsed_ms\":150}",
       "artifacts": []
     },
     {
-      "content": "{\"ok\":true,\"roles\":{\"code\":\"code-shot-code.png\",\"terminal\":\"code-shot-terminal.png\"}}",
+      "content": "{\"ok\":true,\"files\":[\"code-shot-code.png\",\"code-shot-terminal.png\"],\"roles\":[{\"file\":\"code-shot-code.png\",\"role\":\"code\"},{\"file\":\"code-shot-terminal.png\",\"role\":\"terminal\"}],\"markdown\":\"![代码](code-shot-code.png)\\n\\n![运行结果](code-shot-terminal.png)\",\"pages\":2}",
       "artifacts": [
         {
           "kind": "png",

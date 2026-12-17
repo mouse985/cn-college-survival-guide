@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { exit, onBackButtonPress } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
+import { DialogHost, alertDialog, confirmDialog } from "./dialog";
 import type { AccountInfo, AuthStatus, Platform, SignCourseContext } from "./types";
 import {
   openBrowser,
@@ -11,18 +12,21 @@ import {
   userStatus,
 } from "./api";
 import { runBackHandlers } from "./backNav";
+import { setCurrentAccount } from "./qqstore";
 import AccountDetail from "./views/AccountDetail";
 import AccountsPage from "./views/AccountsPage";
 import Login from "./views/Login";
 import PlatformPicker from "./views/PlatformPicker";
 import CampusRun from "./views/CampusRun";
-import AgentList from "./views/AgentList";
-import AgentSettings from "./views/AgentSettings";
-import InterviewAgentSettings from "./views/InterviewAgentSettings";
+import AgentConfig from "./views/AgentConfig";
+import ResearchAssistant from "./views/ResearchAssistant";
 import PyPackages from "./views/PyPackages";
+import TerminalPage from "./views/Terminal";
 import SignDesk from "./views/SignDesk";
 import SystemLocation from "./views/SystemLocation";
+import NetBlock from "./views/NetBlock";
 import XiaoyuanWrite from "./views/XiaoyuanWrite";
+import AdGuard from "./views/AdGuard";
 
 import InterviewAssistant from "./views/InterviewAssistant";
 import RenCaiYaPending from "./views/RenCaiYaPending";
@@ -40,8 +44,13 @@ type HomeRoute =
   | { name: "agents" }
   | { name: "agent-answer" }
   | { name: "agent-interview" }
+  | { name: "agent-research" }
+  | { name: "agent-research-settings" }
   | { name: "py-packages" }
+  | { name: "terminal" }
   | { name: "system-location" }
+  | { name: "netblock" }
+  | { name: "ad-guard" }
   | { name: "xiaoyuan-write" }
   | { name: "interview" }
   | { name: "accounts"; platform: Platform }
@@ -52,6 +61,24 @@ export default function App() {
   // 学习通账号列表由账号页上抛，签到台（代签）共用
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [route, setRoute] = useState<HomeRoute>({ name: "platforms" });
+  const [researchOpened, setResearchOpened] = useState(false);
+  // 配置缺失主动提示：任何智能体入口发现「还没有配置 API」时弹引导卡，按钮跳对应配置页
+  const [needsSetup, setNeedsSetup] = useState<{ agent: string; message: string } | null>(null);
+  useEffect(() => {
+    const onNeedsSetup = (e: Event) => {
+      const d = (e as CustomEvent<{ agent: string; message: string }>).detail;
+      if (d && d.agent) setNeedsSetup(d);
+    };
+    window.addEventListener("qingqian:needs-setup", onNeedsSetup);
+    return () => window.removeEventListener("qingqian:needs-setup", onNeedsSetup);
+  }, []);
+  /** agent 标识 → 对应智能体的配置页路由 */
+  const jumpToAgentSettings = (agent: string) => {
+    if (agent === "research") setRoute({ name: "agent-research-settings" });
+    else if (agent === "answer") setRoute({ name: "agent-answer" });
+    else if (agent === "interview") setRoute({ name: "agent-interview" });
+    setNeedsSetup(null);
+  };
   // 点击系统通知带进来的签到 key
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   /**
@@ -83,6 +110,13 @@ export default function App() {
       alive = false;
     };
   }, []);
+
+  // 登录态确定后同步「当前账号」到本地存储前缀：所有界面状态按账号分开存，
+  // 悬浮窗等独立窗口读同一个键，保证和主窗口用同一套前缀
+  useEffect(() => {
+    if (auth === null) return;
+    setCurrentAccount(auth.user?.id ?? null);
+  }, [auth]);
 
   // 通知栏点击 → 打开 App 后直接进对应平台的通知页，并自动打开那一条
   useEffect(() => {
@@ -119,6 +153,10 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (tab === "home" && route.name === "agent-research") setResearchOpened(true);
+  }, [tab, route.name]);
+
   // 浏览器地址栏本地导航（qq学习通 / qq博思）：回主窗口对应的账号卡片页
   useEffect(() => {
     const unlisten = listen<string>("app://platform", (event) => {
@@ -135,7 +173,10 @@ export default function App() {
   // 否则「点关闭没反应」会被当成软件卡死。
   useEffect(() => {
     const unlisten = listen("app-close-blocked", () => {
-      alert("后台任务还在进行，已阻止关闭窗口。\n\n可以点「收入托盘」让任务继续在后台跑，托盘菜单里再唤回窗口。");
+      void alertDialog({
+        title: "窗口关闭被拦下",
+        message: "后台任务还在进行，已阻止关闭窗口。\n\n可以点「收入托盘」让任务继续在后台跑，托盘菜单里再唤回窗口。",
+      });
     });
     return () => {
       void unlisten.then((off) => off());
@@ -172,13 +213,18 @@ export default function App() {
       if (
         s.route.name === "campus-run" ||
         s.route.name === "agents" ||
+        s.route.name === "ad-guard" ||
         s.route.name === "xiaoyuan-write"
       ) {
         setRoute({ name: "platforms" });
         return;
       }
       // 智能体配置页回退到智能体列表，而不是直接跳回平台页
-      if (s.route.name === "agent-answer" || s.route.name === "agent-interview") {
+      if (
+        s.route.name === "agent-answer" ||
+        s.route.name === "agent-interview" ||
+        s.route.name === "agent-research-settings"
+      ) {
         setRoute({ name: "agents" });
         return;
       }
@@ -230,7 +276,12 @@ export default function App() {
 
   /** 退出登录：只清本地会话，学习通 / 博思凭证与后台任务都不受影响 */
   const handleLogout = async () => {
-    if (!confirm(`退出当前账号 ${me.username}？已添加的学习通 / 博思账号不会被删除。`)) return;
+    const ok = await confirmDialog({
+      title: "退出登录",
+      message: `退出当前账号 ${me.username}？\n已添加的学习通 / 博思账号不会被删除。`,
+      confirmText: "退出",
+    });
+    if (!ok) return;
     try {
       await userLogout();
       setTab("home");
@@ -238,7 +289,7 @@ export default function App() {
       setAuth({ loggedIn: false, user: null });
     } catch (e) {
       console.error(e);
-      alert(String(e));
+      void alertDialog({ message: String(e) });
     }
   };
 
@@ -247,21 +298,25 @@ export default function App() {
       case "campus-run":
         return <CampusRun onBack={() => setRoute({ name: "platforms" })} />;
       case "agents":
-        return (
-          <AgentList
-            onBack={() => setRoute({ name: "platforms" })}
-            onAnswerAgent={() => setRoute({ name: "agent-answer" })}
-            onInterviewAgent={() => setRoute({ name: "agent-interview" })}
-          />
-        );
+        return <AgentConfig onBack={() => setRoute({ name: "platforms" })} />;
       case "agent-answer":
-        return <AgentSettings onBack={() => setRoute({ name: "agents" })} />;
+        return <AgentConfig initial="solver" onBack={() => setRoute({ name: "agents" })} />;
       case "agent-interview":
-        return <InterviewAgentSettings onBack={() => setRoute({ name: "agents" })} />;
+        return <AgentConfig initial="interview" onBack={() => setRoute({ name: "agents" })} />;
+      case "agent-research":
+        return null;
+      case "agent-research-settings":
+        return <AgentConfig initial="research" onBack={() => setRoute({ name: "agents" })} />;
       case "py-packages":
         return <PyPackages onBack={() => setRoute({ name: "platforms" })} />;
+      case "terminal":
+        return <TerminalPage onBack={() => setRoute({ name: "platforms" })} />;
       case "system-location":
         return <SystemLocation onBack={() => setRoute({ name: "platforms" })} />;
+      case "netblock":
+        return <NetBlock onBack={() => setRoute({ name: "platforms" })} />;
+      case "ad-guard":
+        return <AdGuard onBack={() => setRoute({ name: "platforms" })} />;
       case "xiaoyuan-write":
         return <XiaoyuanWrite onBack={() => setRoute({ name: "platforms" })} />;
       case "interview":
@@ -309,11 +364,15 @@ export default function App() {
             }}
             onBrowser={() => {
               // 独立窗口，不占用主界面路由；失败要让用户看到原因，不能静默
-              void openBrowser().catch((e) => alert(String(e)));
+              void openBrowser().catch((e) => void alertDialog({ message: String(e) }));
             }}
             onPackages={() => {
               setTab("home");
               setRoute({ name: "py-packages" });
+            }}
+            onTerminal={() => {
+              setTab("home");
+              setRoute({ name: "terminal" });
             }}
             onAgentSettings={() => {
               setTab("home");
@@ -323,9 +382,21 @@ export default function App() {
               setTab("home");
               setRoute({ name: "system-location" });
             }}
+            onNetBlock={() => {
+              setTab("home");
+              setRoute({ name: "netblock" });
+            }}
+            onAdGuard={() => {
+              setTab("home");
+              setRoute({ name: "ad-guard" });
+            }}
             onXiaoyuanWrite={() => {
               setTab("home");
               setRoute({ name: "xiaoyuan-write" });
+            }}
+            onResearch={() => {
+              setTab("home");
+              setRoute({ name: "agent-research" });
             }}
             onInterview={() => {
               setTab("home");
@@ -333,7 +404,7 @@ export default function App() {
             }}
             onHideToTray={() => {
               // 收入托盘：任务继续在后台跑，托盘菜单里点「显示主窗口」唤回
-              void hideToTray().catch((e) => alert(String(e)));
+              void hideToTray().catch((e) => void alertDialog({ message: String(e) }));
             }}
           />
         );
@@ -349,9 +420,21 @@ export default function App() {
   // 从哪张账号卡片进来的，签到台就默认用哪个账号
   const entryUid = route.name === "account" ? route.account.uid : null;
 
+  const researchActive = tab === "home" && route.name === "agent-research";
+
   return (
-    <div className="app">
+    <div className={`app${researchActive ? " app-research" : ""}`}>
       {tab === "home" && renderHome()}
+
+      {researchOpened && (
+        <div
+          style={{
+            display: researchActive ? "contents" : "none",
+          }}
+        >
+          <ResearchAssistant onBack={() => setRoute({ name: "platforms" })} />
+        </div>
+      )}
 
       {/* 签到台：位置 / 手势 / 博思签到码 / 监控通知都收在这一页 */}
       {tab === "sign" && currentPlatform !== null && (
@@ -371,11 +454,16 @@ export default function App() {
         <RenCaiYaStudy account={route.account} />
       )}
 
-      {/* 人才呀未完成作业：只读本地缓存，不触发课程扫描 */}
-      {tab === "homework" && currentPlatform === "rencaiya" && <RenCaiYaPending />}
+      {/* 人才呀未完成作业：绑定当前账号卡片，页面内不再切换用户 */}
+      {tab === "homework" && route.name === "account" && route.platform === "rencaiya" && (
+        <RenCaiYaPending key={route.account.uid} account={route.account} />
+      )}
 
-      {/* 人才呀课程认证：跨课程列表，筛选与分页都由服务端完成 */}
-      {tab === "cert" && currentPlatform === "rencaiya" && <RenCaiYaCert />}
+      {/* 人才呀课程认证：跨课程列表，筛选与分页都由服务端完成。
+          账号绑定入口卡片——修复「点 A 卡片、认证却用第一个可用账号」 */}
+      {tab === "cert" && route.name === "account" && route.platform === "rencaiya" && (
+        <RenCaiYaCert key={route.account.uid} account={route.account} />
+      )}
 
       {/* 启动权限自检：保活相关的开关缺一个，后台就会在十来分钟后被系统收走 */}
       <PermissionGate />
@@ -451,6 +539,28 @@ export default function App() {
             </button>
           )}
         </nav>
+      )}
+
+      {/* 统一对话框宿主：全应用的 alert/confirm/prompt 都经这里渲染 */}
+      <DialogHost />
+
+      {/* 配置缺失引导卡：全局遮罩，点「配置 API」跳对应智能体的配置页 */}
+      {needsSetup && (
+        <div className="needs-setup-mask" role="dialog" aria-modal="true" onClick={() => setNeedsSetup(null)}>
+          <div className="needs-setup-card" onClick={(e) => e.stopPropagation()}>
+            <div className="needs-setup-icon">⚙️</div>
+            <h3>需要先完成配置</h3>
+            <p>{needsSetup.message}</p>
+            <div className="needs-setup-actions">
+              <button type="button" onClick={() => setNeedsSetup(null)}>
+                稍后再说
+              </button>
+              <button type="button" className="primary" onClick={() => jumpToAgentSettings(needsSetup.agent)}>
+                配置 API
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

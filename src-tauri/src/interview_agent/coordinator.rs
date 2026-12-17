@@ -8,7 +8,7 @@
 
 use serde::Deserialize;
 
-use super::context::{self, Role};
+use crate::context_adapters::interview::{self, Role};
 use super::{openai_client, screen, SessionStatus};
 use crate::error::{AppError, Result};
 
@@ -102,7 +102,21 @@ pub async fn analyze(
     // 主控只听音频：屏幕要不要看由它自己判断，代码不预先塞图进来
     let audio_b64 = openai_client::b64(wav_bytes);
     let message = openai_client::user_audio_message(INTENT_PROMPT, &audio_b64);
-    let raw = openai_client::chat(cfg, vec![message], 512, 0.0).await?;
+    let intent_t0 = crate::diag::now_ms();
+    let raw = match openai_client::chat(cfg, vec![message], 512, 0.0).await {
+        Ok(raw) => raw,
+        Err(error) => {
+            crate::diag::log(
+                "interview",
+                &format!("[lat] 意图判定失败 {}ms：{error}", crate::diag::now_ms() - intent_t0),
+            );
+            return Err(error);
+        }
+    };
+    crate::diag::log(
+        "interview",
+        &format!("[lat] 意图判定 {}ms", crate::diag::now_ms() - intent_t0),
+    );
     let intent = match parse_intent(&raw) {
         Some(intent) => intent,
         None => {
@@ -125,14 +139,14 @@ pub async fn analyze(
     );
     if !intent.complete {
         // 没说完：把半句写进上下文，主控继续听，下一段一起判
-        context::push_new(Role::Interviewer, "partial", intent.transcript.clone());
+        interview::push_new(Role::Interviewer, "partial", intent.transcript.clone());
         return Ok(None);
     }
     // 题目 API：屏幕上贴着结构化题目时，以 API 文本优先补充
     let extra = provider.fetch()?.unwrap_or_default();
     if !intent.is_question {
         // 说完了但不是题：记入上下文（可能是背景交代），不下发作答
-        context::push_new(Role::Interviewer, "chat", intent.transcript.clone());
+        interview::push_new(Role::Interviewer, "chat", intent.transcript.clone());
         return Ok(None);
     }
     let mut transcript = intent.transcript.clone();
@@ -226,6 +240,8 @@ pub async fn process_segment(
     pcm: &[i16],
     provider: &dyn QuestionProvider,
     status: &SessionStatus,
+    app: &tauri::AppHandle,
+    tools: &super::tools::ToolSetup,
     partial: &mut (dyn FnMut(&str, &str) + Send),
 ) -> Result<Option<Answered>> {
     use super::capture::pcm_to_wav;
@@ -240,7 +256,7 @@ pub async fn process_segment(
         Err(e) => return Err(e),
     };
     // 完整的题：写入主上下文，下发给面试者智能体
-    context::push_new(Role::Interviewer, "question", intent.transcript.clone());
+    interview::push_new(Role::Interviewer, "question", intent.transcript.clone());
     let summary = intent.summary.clone();
 
     // 主控说题目在屏幕上才去截；它说不用就不截。
@@ -275,6 +291,8 @@ pub async fn process_segment(
         answerer_cfg,
         &intent,
         frame.as_deref(),
+        app,
+        tools,
         &mut |delta| {
             acc.push_str(delta);
             partial(&summary_for_stream, &acc);

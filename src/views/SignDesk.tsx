@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getItem, removeItem, setItem } from "../qqstore";
 import type {
   AccountInfo,
   AccountIssue,
@@ -29,6 +30,7 @@ import {
   stopLocationSync,
   toGCJ02,
 } from "../api";
+import { confirmDialog } from "../dialog";
 import GesturePad, { parseGestureCode } from "../components/GesturePad";
 import { pushBackHandler } from "../backNav";
 import MapPicker from "./MapPicker";
@@ -213,11 +215,11 @@ export default function SignDesk({
   const [mockPoint, setMockPoint] = useState<{ lat: number; lng: number } | null>(null);
   const [manual, setManual] = useState<ManualPoint | null>(() => {
     try {
-      const raw = localStorage.getItem(MANUAL_KEY);
+      const raw = getItem(MANUAL_KEY);
       return raw === null ? null : (JSON.parse(raw) as ManualPoint);
     } catch {
       // 存储里是脏数据（手改 / 版本变更），当作未选点处理
-      localStorage.removeItem(MANUAL_KEY);
+      removeItem(MANUAL_KEY);
       return null;
     }
   });
@@ -636,7 +638,7 @@ export default function SignDesk({
     pendingStart.current = false;
     setShowMap(false);
     setManual(point);
-    localStorage.setItem(MANUAL_KEY, JSON.stringify(point));
+    setItem(MANUAL_KEY, JSON.stringify(point));
     if (!mocking && !autoStart) return;
     try {
       await startManualLocationSync(point.lat, point.lng);
@@ -650,7 +652,7 @@ export default function SignDesk({
   /** 清除手动选点：回落教师位置（注入中则切换，无教师位置则停止注入） */
   const clearManual = async () => {
     setManual(null);
-    localStorage.removeItem(MANUAL_KEY);
+    removeItem(MANUAL_KEY);
     if (!mocking) return;
     try {
       if (teacherAct !== null) {
@@ -736,9 +738,14 @@ export default function SignDesk({
    * 连点还会短时间内重复打学习通接口，撞上限流。所以显式确认一次，
    * 并把当前范围写进提示，避免扫错课程。
    */
-  const requestRescan = () => {
+  const requestRescan = async () => {
     const range = scope.kind === "course" ? scope.course.name : "全部课程";
-    if (!confirm(`重新扫描「${range}」？\n过于频繁可能触发学习通频率限制。`)) return;
+    const ok = await confirmDialog({
+      title: "重新扫描",
+      message: `重新扫描「${range}」？\n过于频繁可能触发学习通频率限制。`,
+      confirmText: "扫描",
+    });
+    if (!ok) return;
     refreshAll();
   };
 

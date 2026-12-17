@@ -1376,26 +1376,22 @@ pub fn subjective_prompt(meta: &RenCaiYaHomeworkMeta, materials: &[(String, Stri
 
     lines.push("交付要求：".to_string());
     lines.push(
-        "1. 先用 write_file 逐个写出完整、可直接运行的代码文件，文件名保持题目要求的结构；\
-         每个文件单独调用一次，不要把所有代码塞进一个 main.py。"
+        "1. 先用 apply_patch 逐个写出完整、可直接运行的代码文件（*** Add File: 相对路径），\
+         文件名保持题目要求的结构；每个文件单独调用一次，不要把所有代码塞进一个 main.py。"
             .to_string(),
     );
     lines.push(
-        "2. 再用 run_python 真实运行入口脚本：file_name 与入口文件同名、code 传该入口文件的\
-         完整源码，保留真实 stdout；运行报错就修到能跑通。"
+        "2. 用 shell 真实运行代码，再用 code_shot（file_path 传源码文件）生成代码截图和运行结果截图，\
+         两张都要用，不能只截代码。"
             .to_string(),
     );
     lines.push(
-        "3. 再用 code_shot 生成代码截图和终端运行结果截图，两张都要用，不能只截代码。"
-            .to_string(),
-    );
-    lines.push(
-        "4. 再用 markdown_to_docx 写一份完整报告：需求理解、整体设计、关键实现、\
+        "3. 再用 markdown_to_docx 写一份完整报告：需求理解、整体设计、关键实现、\
          运行步骤与结果分析，正文不少于 800 字；用 ![说明](图片绝对路径) 把两张截图插进正文。"
             .to_string(),
     );
     lines.push(
-        "5. 附件里没有写到的细节按课程常规做法补全，但不要编造附件根本不存在的要求。"
+        "4. 附件里没有写到的细节按课程常规做法补全，但不要编造附件根本不存在的要求。"
             .to_string(),
     );
     lines.join("\n")
@@ -1735,8 +1731,7 @@ mod tests {
         let prompt = subjective_prompt(&meta, &[("要求.pdf".into(), "构建知识图谱".into())]);
         assert!(prompt.contains("实验报告"), "{prompt}");
         assert!(prompt.contains("构建知识图谱"), "附件原文必须进题面");
-        assert!(prompt.contains("write_file"), "要说明怎么产出代码");
-        assert!(prompt.contains("run_python"), "要说明运行结果从哪来");
+        assert!(prompt.contains("apply_patch"), "要说明怎么产出代码");
         assert!(prompt.contains("code_shot"), "要说明怎么出运行截图");
         assert!(prompt.contains("运行结果"), "报告必须包含运行结果截图");
         assert!(prompt.contains("markdown_to_docx"), "要说明怎么产出报告");

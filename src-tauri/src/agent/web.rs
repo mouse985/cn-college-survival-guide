@@ -58,7 +58,7 @@ pub const SEARCH_LIMIT: usize = 5;
 /// 单条检索摘要的字符上限
 pub const SNIPPET_MAX_CHARS: usize = 200;
 
-/// `web_extract` 全部匹配项的总字节上限
+/// `web_read` pattern 全部匹配项的总字节上限
 pub const EXTRACT_MAX_BYTES: usize = 2048;
 
 /// `web_open` 的 `max_chars` 下限：再少就只剩标题，没有资料价值
@@ -66,15 +66,14 @@ const OPEN_MIN_CHARS: usize = 500;
 /// `web_open` 的 `max_chars` 上限：等于默认值，防止模型一次吃掉整个上下文
 const OPEN_MAX_CHARS: usize = BODY_MAX_CHARS;
 
-/// `web_extract` 的匹配条数默认 / 上下限
-const EXTRACT_DEFAULT_MATCHES: usize = 20;
+/// `web_read` pattern 的匹配条数上限
 const EXTRACT_MAX_MATCHES: usize = 50;
 /// 单条匹配的字符上限
 const EXTRACT_MATCH_CHARS: usize = 300;
 
 /// 检索词字符上限（题干主干够用了，再长只是把噪声喂给搜索引擎）
 const QUERY_MAX_CHARS: usize = 200;
-/// `web_extract` 的正则长度上限
+/// `web_read` pattern 的正则长度上限
 const PATTERN_MAX_CHARS: usize = 200;
 
 /// A 档文本超时
@@ -1334,11 +1333,6 @@ pub enum WebCall {
         url: String,
         save_as: Option<String>,
     },
-    Extract {
-        url: String,
-        pattern: String,
-        max_matches: usize,
-    },
 }
 
 fn need_str(name: &str, args: &Value, key: &str) -> Result<String> {
@@ -1418,22 +1412,6 @@ impl WebCall {
                     save_as,
                 })
             }
-            "web_extract" => {
-                let url = need_str(name, args, "url")?;
-                let parsed = check_url(&url, false)?;
-                let pattern = need_str(name, args, "pattern")?;
-                let (pattern, _) = clamp_chars(&pattern, PATTERN_MAX_CHARS);
-                regex::Regex::new(&pattern)
-                    .map_err(|e| AppError::Api(format!("web_extract 的 pattern 不是合法正则: {e}")))?;
-                let max_matches = opt_usize(args, "max_matches")
-                    .unwrap_or(EXTRACT_DEFAULT_MATCHES)
-                    .clamp(1, EXTRACT_MAX_MATCHES);
-                Ok(WebCall::Extract {
-                    url: parsed.to_string(),
-                    pattern,
-                    max_matches,
-                })
-            }
             other => Err(AppError::Api(format!("未知的网页工具: {other}"))),
         }
     }
@@ -1442,9 +1420,7 @@ impl WebCall {
     fn host(&self) -> String {
         let url = match self {
             WebCall::Search { .. } => return "search".into(),
-            WebCall::Open { url, .. } | WebCall::Fetch { url, .. } | WebCall::Extract { url, .. } => {
-                url
-            }
+            WebCall::Open { url, .. } | WebCall::Fetch { url, .. } => url,
         };
         url::Url::parse(url)
             .ok()
@@ -1540,57 +1516,65 @@ impl WebCall {
                     if mime.is_empty() { "未知类型" } else { &mime }
                 ))
             }
-
-            WebCall::Extract {
-                url,
-                pattern,
-                max_matches,
-            } => {
-                let path = cache_path(task_dir, "page", &[url.as_str(), "", "extract"]);
-                let (text, cached) = match cache_get(&path) {
-                    Some(v) => (
-                        v.get("text")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        true,
-                    ),
-                    None => {
-                        let page = channel().fetch_html(url, A_MAX_BYTES).await?;
-                        let body = strip_html(&page.html);
-                        cache_put(
-                            &path,
-                            &json!({
-                                "url": page.url,
-                                "title": doc_title(&page.html),
-                                "text": body,
-                                "fetched_at": store::now_unix(),
-                            }),
-                        );
-                        (body, false)
-                    }
-                };
-                let re = regex::Regex::new(pattern)
-                    .map_err(|e| AppError::Api(format!("正则不合法: {e}")))?;
-                let (matches, truncated) = cap_matches(&re, &text, *max_matches);
-                let mut body = if cached {
-                    format!("{}\n正则 `{pattern}` 命中 {} 条", cache_note(), matches.len())
-                } else {
-                    format!("正则 `{pattern}` 命中 {} 条", matches.len())
-                };
-                if truncated {
-                    body.push_str("（已按 2KB 上限截断）");
-                }
-                for (i, m) in matches.iter().enumerate() {
-                    body.push_str(&format!("\n[{}] {m}", i + 1));
-                }
-                if matches.is_empty() {
-                    body.push_str("\n没有命中。可以放宽正则，或改用 web_open 直接看正文。");
-                }
-                Ok(wrap_web_content(url, &body))
-            }
         }
     }
+}
+
+/// 按正则从整页正文抽取匹配片段（供工具箱 web_read 的 pattern 参数使用）
+pub async fn extract_url(
+    url: &str,
+    pattern: &str,
+    max_matches: usize,
+    task_dir: &Path,
+) -> Result<String> {
+    let parsed = check_url(url.trim(), false)?;
+    let url = parsed.to_string();
+    let (pattern, _) = clamp_chars(pattern.trim(), PATTERN_MAX_CHARS);
+    regex::Regex::new(&pattern)
+        .map_err(|e| AppError::Api(format!("web_read 的 pattern 不是合法正则: {e}")))?;
+    let max_matches = max_matches.clamp(1, EXTRACT_MAX_MATCHES);
+    let path = cache_path(task_dir, "page", &[url.as_str(), "", "extract"]);
+    let (text, cached) = match cache_get(&path) {
+        Some(v) => (
+            v.get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            true,
+        ),
+        None => {
+            let page = channel().fetch_html(&url, A_MAX_BYTES).await?;
+            let body = strip_html(&page.html);
+            cache_put(
+                &path,
+                &json!({
+                    "url": page.url,
+                    "title": doc_title(&page.html),
+                    "text": body,
+                    "fetched_at": store::now_unix(),
+                }),
+            );
+            (body, false)
+        }
+    };
+    let re = regex::Regex::new(&pattern)
+        .map_err(|e| AppError::Api(format!("正则不合法: {e}")))?;
+    let (matches, truncated) = cap_matches(&re, &text, max_matches);
+    let mut body = if cached {
+        format!("{}\n正则 `{pattern}` 命中 {} 条", cache_note(), matches.len())
+    } else {
+        format!("正则 `{pattern}` 命中 {} 条", matches.len())
+    };
+    if truncated {
+        body.push_str("（已按 2KB 上限截断）");
+    }
+    for (i, m) in matches.iter().enumerate() {
+        body.push_str(&format!("\n[{}] {m}", i + 1));
+    }
+    if matches.is_empty() {
+        body.push_str("\n没有命中。可以放宽正则，或改用 web_read 直接看正文。");
+    }
+    Ok(wrap_web_content(&url, &body))
 }
 
 /// 逐条匹配并按总字节预算截断
@@ -1725,7 +1709,6 @@ mod tests {
             ("web_open", json!({ "url": "http://evil.example.com/x" })),
             ("web_open", json!({ "url": "http://user:pw@baike.baidu.com/x" })),
             ("web_open", json!({ "url": "https://baike.baidu.com/x", "selector": "div[[" })),
-            ("web_extract", json!({ "url": "https://baike.baidu.com/x", "pattern": "([a-z" })),
             ("web_fetch", json!({ "url": "https://baike.baidu.com/x", "save_as": "../escape.bin" })),
             // 绝对路径（Windows 盘符 / POSIX 根）同样必须被拦：它们是逃出 task_dir 的另两条路
             ("web_fetch", json!({ "url": "https://baike.baidu.com/x", "save_as": "C:\\abs.bin" })),

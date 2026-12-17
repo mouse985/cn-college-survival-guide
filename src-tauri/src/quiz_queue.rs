@@ -118,7 +118,7 @@ async fn advance(
         )
     };
 
-    let paper = quiz::fetch_quiz(&session.client, &url).await?;
+    let mut paper = quiz::fetch_quiz(&session.client, &url).await?;
     if paper.answered {
         let mut state = lock(slot);
         state.already = true;
@@ -129,6 +129,13 @@ async fn advance(
         return Ok(());
     }
 
+    // 场景事实：课程名，注入审题/做题题面/指挥官（中性事实，不作推断依据）
+    let scene = format!("课程：{}", lock(slot).course_name);
+    paper
+        .questions
+        .iter_mut()
+        .for_each(|q| q.course = Some(scene.clone()));
+
     let total = paper.questions.len();
     quiz::check_active(&session.client, class_id, active_id).await?;
     {
@@ -138,6 +145,11 @@ async fn advance(
         state.message = format!("共 {total} 题，活动进行中");
     }
 
+    // 主控自持审题 + 主控备齐附件：判断与材料供给都不再经过做题智能体
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let supervisor = crate::agent_next::supervisor::ControlSupervisor::new(agent.solver());
+    let mut provision =
+        crate::control::provision::ChaoxingProvisioner::new(&session.client, &paper.questions);
     let context = QuizContext {
         agent,
         client: &session.client,
@@ -156,7 +168,8 @@ async fn advance(
         task_base: task_dir.to_path_buf(),
         cancel,
     };
-    let mut control = ControlAgent::new(&backend, &mut source, &sink, &emitter, config);
+    let mut control =
+        ControlAgent::new(&backend, judge, &supervisor, &provision, &mut source, &sink, &emitter, config);
     control.run().await?;
 
     // 用户中途停止：本轮不提交

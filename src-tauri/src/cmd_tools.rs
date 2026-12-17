@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::paths;
 use crate::store;
 use crate::tools;
 
@@ -80,8 +81,8 @@ pub(crate) struct TaskCacheUsage {
 
 /// 只统计，不删除：设置页打开时刷新数字
 #[tauri::command]
-pub(crate) fn task_cache_usage(app: tauri::AppHandle) -> Result<TaskCacheUsage> {
-    let (dirs, bytes) = crate::tasks_gc::measure(&tools::tools_root(&app)?);
+pub(crate) fn task_cache_usage(_app: tauri::AppHandle) -> Result<TaskCacheUsage> {
+    let (dirs, bytes) = crate::tasks_gc::measure(&paths::tools_base()?);
     Ok(TaskCacheUsage { dirs, bytes })
 }
 
@@ -89,8 +90,8 @@ pub(crate) fn task_cache_usage(app: tauri::AppHandle) -> Result<TaskCacheUsage> 
 ///
 /// 作答期间绝不调用——题目目录里正躺着未提交的产物。
 #[tauri::command]
-pub(crate) fn clear_task_cache(app: tauri::AppHandle) -> Result<String> {
-    let report = crate::tasks_gc::clear(&tools::tools_root(&app)?);
+pub(crate) fn clear_task_cache(_app: tauri::AppHandle) -> Result<String> {
+    let report = crate::tasks_gc::clear(&paths::tools_base()?);
     crate::diag::log("tasks_gc", &report.summary());
     Ok(report.summary())
 }

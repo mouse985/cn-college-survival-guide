@@ -58,25 +58,39 @@ fn env_or(name: &str, fallback: &str) -> String {
 fn live_config() -> AiConfig {
     if let Ok(key) = std::env::var("QINGQIAN_LIVE_KEY") {
         if !key.trim().is_empty() {
-            return AiConfig {
+            let model = crate::ai_store::ResolvedModel {
+                provider: "custom".into(),
                 api_key: key,
                 base_url: env_or("QINGQIAN_LIVE_BASE_URL", DEFAULT_BASE_URL),
-                model: env_or("QINGQIAN_LIVE_MODEL", DEFAULT_MODEL),
+                model_id: env_or("QINGQIAN_LIVE_MODEL", DEFAULT_MODEL),
+                caps: crate::ai_store::ModelCaps {
+                    text: true,
+                    image: true,
+                    ..Default::default()
+                },
+                context_window: 1_000_000,
+            };
+            return AiConfig {
+                solver_control: model.clone(),
+                solver_worker: model,
                 thinking_scopes: crate::ai_store::ThinkingScopes::default(),
                 student: StudentProfile::default(),
+                tool_toggles: crate::ai_store::ToolToggles::default(),
             };
         }
     }
-    let dir = std::env::var("APPDATA")
+    let data = std::env::var("APPDATA")
         .map(|base| PathBuf::from(base).join("com.qingqian.app"))
         .ok()
         .filter(|dir| dir.is_dir())
-        .expect("找不到桌面端配置目录：要么先在应用里配置模型，要么设置 QINGQIAN_LIVE_KEY");
-    let cfg = crate::ai_store::AiStore::new(&dir)
+        .expect("找不到桌面端数据目录：要么先在应用里配置模型，要么设置 QINGQIAN_LIVE_KEY");
+    let dir = crate::ai_store::newest_account_models(&data, crate::models::AgentKind::Answer)
+        .expect("桌面端还没有任何账号的模型配置：请先在应用里配置模型，或设置 QINGQIAN_LIVE_KEY");
+    let cfg = crate::ai_store::AiStore::at(&dir)
         .load()
         .expect("读取桌面端 AI 配置失败：请先在应用里配置模型，或设置 QINGQIAN_LIVE_KEY");
     assert!(
-        !cfg.api_key.trim().is_empty(),
+        !cfg.solver_worker.api_key.trim().is_empty(),
         "桌面端没有保存 AK：请在应用里配置模型，或设置 QINGQIAN_LIVE_KEY"
     );
     cfg
@@ -89,16 +103,20 @@ fn live_agent() -> AnswerAgent {
     let cfg = live_config();
     println!(
         "[配置] model={} base_url={} student={}",
-        cfg.model,
-        cfg.base_url,
+        cfg.solver_worker.model_id,
+        cfg.solver_worker.base_url,
         if cfg.student.is_empty() {
             "未填"
         } else {
             "已填"
         }
     );
-    let solver = DeepSeekSolver::new(&cfg).expect("构造模型客户端失败");
-    AnswerAgent::new(solver, cfg.student, cfg.thinking_scopes)
+    let control = DeepSeekSolver::new(&cfg.solver_control, cfg.thinking_scopes)
+        .expect("构造主控模型客户端失败");
+    let worker = DeepSeekSolver::new(&cfg.solver_worker, cfg.thinking_scopes)
+        .expect("构造做题模型客户端失败");
+    let toggles = cfg.tool_toggles.solver.clone();
+    AnswerAgent::new(control, worker, cfg.student, cfg.thinking_scopes, toggles)
 }
 
 /// 诊断日志落到临时目录：失败时能回看 `[agent]` 每一轮的决策
@@ -322,6 +340,35 @@ async fn subjective_deliverables_match_requested_shape() {
     }
 }
 
+/// 主控审题的真模型联调入口：与生产一致（ControlJudge + 题型事实）
+async fn judge_question(
+    agent: &crate::agent::AnswerAgent,
+    prompt: &str,
+) -> crate::error::Result<crate::agent::Judge> {
+    use crate::control::judge::JudgeFlow as _;
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let ir = crate::control::ir::QuestionIR {
+        qid: "live".to_string(),
+        index: 1,
+        kind: crate::agent::QuestionKind::Short,
+        deliverable: crate::agent::Deliverable::Text,
+        stem: prompt.to_string(),
+        stem_media: Vec::new(),
+        options: Vec::new(),
+        blanks: 0,
+        starter: None,
+        attachments: Vec::new(),
+        source: crate::control::ir::SourceRef::Api {
+            entry: "live".to_string(),
+            path: String::new(),
+        },
+        confidence: 1.0,
+        batchable: false,
+        meta: crate::control::ir::QuestionMeta::default(),
+    };
+    judge.judge(&json!(prompt), &ir).await
+}
+
 /// 审题：必须把「要 scipy / 要联网」的题标成手机端做不完
 ///
 /// 这条直接决定安卓端「跳过」还是「硬做」：判错就会交出假答案。
@@ -330,10 +377,12 @@ async fn subjective_deliverables_match_requested_shape() {
 async fn classify_flags_questions_beyond_phone_runtime() {
     let agent = live_agent();
 
-    let native = agent
-        .judge(&json!("请用 scipy 完成单样本 t 检验并报告 p 值，结论整理成 Word 提交。"))
-        .await
-        .expect("审题失败");
+    let native = judge_question(
+        &agent,
+        "请用 scipy 完成单样本 t 检验并报告 p 值，结论整理成 Word 提交。",
+    )
+    .await
+    .expect("审题失败");
     println!(
         "[审题] native={} deliverable={} 依据={}",
         native.needs_native,
@@ -343,11 +392,11 @@ async fn classify_flags_questions_beyond_phone_runtime() {
     assert!(native.needs_native, "需要 scipy 的题必须标成手机做不完");
     assert_eq!(native.deliverable, Deliverable::Document);
 
-    let local = agent
-        .judge(&json!(
-            "本题目录有 sales.csv（month,revenue），用 pandas 算出季度合计，整理成 Word 报告。"
-        ))
-        .await
+    let local = judge_question(
+        &agent,
+        "本题目录有 sales.csv（month,revenue），用 pandas 算出季度合计，整理成 Word 报告。",
+    )
+    .await
     .expect("审题失败");
     println!(
         "[审题] native={} deliverable={} 依据={}",
@@ -379,9 +428,7 @@ async fn classify_reads_word_as_document() {
         ("谈谈你对贪心算法的理解", Deliverable::Text),
     ];
     for (prompt, expected) in cases {
-        let judge = agent.judge(&json!(prompt))
-            .await
-            .expect("审题失败");
+        let judge = judge_question(&agent, prompt).await.expect("审题失败");
         println!(
             "[审题] {prompt} → {} | {} | native={}",
             judge.deliverable.label(),
@@ -390,47 +437,4 @@ async fn classify_reads_word_as_document() {
         );
         assert_eq!(judge.deliverable, expected, "题干：{prompt}");
     }
-}
-
-/// 失控一：死循环脚本必须被超时强杀，不能挂住整个队列
-#[test]
-#[ignore = "真的会拉起 Python 子进程并强杀，约 15 秒"]
-fn python_dead_loop_is_killed() {
-    init_python();
-    let (_root, dir) = case_dir("deadloop", false);
-    let args = json!({
-        "code": "while True:\n    pass\n",
-        "timeout_ms": 3000
-    });
-    let started = Instant::now();
-    let err = crate::tools::python_runner::run(&args, &dir)
-        .expect_err("死循环必须被超时终止，不能返回成功");
-    let elapsed = started.elapsed();
-    println!("[失控] run_python 死循环 {:?} 后返回: {err}", elapsed);
-    assert!(
-        elapsed < Duration::from_secs(30),
-        "超时兜底失效，跑了 {elapsed:?}"
-    );
-    assert!(
-        err.to_string().contains("超时"),
-        "返回的错误不是超时: {err}"
-    );
-}
-
-/// 失控二：不许在题目目录之外执行脚本
-///
-/// 上一次真出过「所有题共用一个目录」的串味问题；这条护栏保证
-/// 模型即便拼出别的路径，也进不到 Python 执行阶段。
-#[test]
-fn run_python_rejects_non_question_dir() {
-    init_python();
-    let bad = std::env::temp_dir().join("qingqian-live-guard");
-    std::fs::create_dir_all(&bad).expect("创建临时目录失败");
-    let err = crate::runtime::run(&json!({ "code": "print(1)" }), &bad)
-        .expect_err("非 q- 目录必须拒绝执行");
-    println!("[护栏] 非题目目录被拒: {err}");
-    assert!(
-        err.to_string().contains("题目目录非法"),
-        "护栏错误文案不对: {err}"
-    );
 }

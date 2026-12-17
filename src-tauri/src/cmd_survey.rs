@@ -69,12 +69,7 @@ pub(crate) async fn start_survey_queue(
     url: String,
     course_name: String,
 ) -> Result<SurveyQueueSnapshot> {
-    let ai = state.ai_store.load()?;
-    if ai.api_key.trim().is_empty() {
-        return Err(AppError::Api(
-            "尚未接入 AI 模型：请先填写 DeepSeek API Key".into(),
-        ));
-    }
+    state.ai_store.load()?;
 
     // 同一份问卷已经在跑：直接回快照，重复点击不报错
     let core_state = core::read_state(&app)?;
@@ -138,4 +133,10 @@ pub(crate) fn get_survey_queue(
         .surveys
         .into_iter()
         .find(|q| q.uid == uid && q.url == url))
+}
+
+/// 问卷队列清单（PC 悬浮窗轮询用：四类队列快照里没有它，这里单独给）
+#[tauri::command]
+pub(crate) fn list_survey_queues(app: tauri::AppHandle) -> Result<Vec<SurveyQueueSnapshot>> {
+    Ok(core::read_state(&app)?.surveys)
 }

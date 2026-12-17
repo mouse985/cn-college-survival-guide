@@ -292,8 +292,16 @@ pub(crate) async fn exam_enter(
             .collect::<Vec<_>>()
             .join("; ")
     };
-    crate::platform::open_browser_web_authed(&app, &url, &cookies, &uid).await?;
-    let label = crate::platform::BROWSER_WINDOW.to_string();
+    // 考试页开在内置浏览器的一个标签里（用一份可丢弃身份 + 进页前注入本账号
+    // cookie），返回的 label 就是后面轮询/写回要操作的标签。
+    let label = crate::platform::open_browser_web_authed(
+        &app,
+        &url,
+        &cookies,
+        &uid,
+        crate::models::Platform::Chaoxing,
+    )
+    .await?;
 
     let mut page_url = String::new();
     let mut title = String::new();
@@ -308,10 +316,17 @@ pub(crate) async fn exam_enter(
 
     // 上限 120 秒：手机版考试页按 start=1..N 逐屏预加载，真机 85 题要一两分钟。
     for _round in 0..240usize {
-        if app.get_webview_window(&label).is_none() {
-            return Err(AppError::Platform("答题窗口被关闭了，考试直达中止".into()));
-        }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // 标签是异步挂上的：还没出现就继续等，连续 30 秒都等不到才算失败
+        if app.get_webview(&label).is_none() {
+            eval_fails += 1;
+            if eval_fails >= 60 {
+                return Err(AppError::Platform(
+                    "答题标签没有起来（或中途被关闭），考试直达中止".into(),
+                ));
+            }
+            continue;
+        }
         let raw = match crate::platform::page_eval(&app, &label, ENTER_JS) {
             Ok(v) => {
                 eval_fails = 0;
@@ -543,23 +558,7 @@ const ENTER_JS: &str = r#"(function () {
   return JSON.stringify(out);
 })()"#;
 
-fn exam_dir(app: &tauri::AppHandle, uid: &str) -> Result<PathBuf> {
-    use tauri::Manager;
-    let base = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Io(format!("取应用数据目录失败: {e}")))?;
-    let safe: String = uid
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let dir = base.join("exam").join(safe);
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+fn exam_dir(_app: &tauri::AppHandle, uid: &str) -> Result<PathBuf> {
+    // 考试原文跟着平台账号走：它属于「哪个学习通账号的这次考试」
+    crate::paths::platform_work_dir(crate::models::Platform::Chaoxing, uid, "exam")
 }

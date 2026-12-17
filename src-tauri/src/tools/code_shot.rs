@@ -10,24 +10,15 @@
 //! 1. 代码长到分页时，终端被挤到最后一页，模型只引用第一页，交上去就只剩代码；
 //! 2. 页面提交口按图逐张上传，两张独立图片才能明确对应「代码」和「运行结果」。
 //!
-//! 终端输出不再依赖模型复制粘贴：`run_python` 每次执行都会把真实
-//! stdout/stderr/figures 写进工作区 `.qq-run/`，这里在 `output` 缺省时自动读取。
-//! 模型漏传 stdout 时，截图里仍然有真实运行结果。
+//! 运行输出由模型显式传入 `output` / `error` 参数。
 //!
 //! 模板在桌面前端里会被当成 XML 解析（`foreignObject`），所以只能用
 //! `&amp; &lt; &gt;` 或数字实体，不能用 `&times;` 这类 HTML 命名实体。
 
-use crate::error::{AppError, Result};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::path::Path;
 use std::sync::OnceLock;
 
 const TEMPLATE: &str = include_str!("../../../src/templates/codeShot.html");
-
-/// 每次 `run_python` 的真实执行回执缓存目录（工作区内的隐藏目录）
-const MEMO_DIR: &str = ".qq-run";
 
 /// Dark+ 主题里语法着色用到的颜色，必须和模板的底色配套
 const C_GUIDE: &str = "#404040";
@@ -117,230 +108,43 @@ struct Token {
     color: &'static str,
 }
 
-/// 一次 `run_python` 的执行回执：真实 stdout/stderr 与图表路径
-///
-/// 存在的意义只有一个：**终端截图不再依赖模型转抄**。模型漏传 `output` 时，
-/// 截图会退化成只有一行命令，老师看到的就是「代码截了、运行结果没截」。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct RunMemo {
-    #[serde(default)]
-    pub file: String,
-    #[serde(default)]
-    pub stdout: String,
-    #[serde(default)]
-    pub stderr: String,
-    #[serde(default)]
-    pub figures: Vec<String>,
-}
-
 /// 一次代码截图的版面：代码区与终端区是两张独立图片
 #[derive(Debug)]
 pub struct ShotHtml {
     pub code: String,
     pub terminal: String,
-    /// 本轮脚本真实生成的图表（来自 `run_python` 回执）
-    pub figures: Vec<String>,
 }
 
-/// 从工具参数造两张 HTML；参数不合法时直接报错，让模型看到原因后重写
-///
-/// `file` 优先：它指向工作区里真实跑过的 `.py`，读它就不存在
-/// 「截图里的代码」和「实际执行的代码」是两份拷贝的问题。
-pub fn build(args: &Value, task_dir: &Path) -> Result<ShotHtml> {
-    let from_file = read_source_file(args, task_dir)?;
-    let code = match from_file {
-        Some(text) => text,
-        None => args
-            .get("code")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-    };
-    if code.trim().is_empty() {
-        return Err(AppError::Api(
-            "code_shot 需要 file（工作区里的 .py）或 code，两者都没有".into(),
-        ));
-    }
-    let mut file_name = text_arg(args, "file_name", "main.py");
-    if let Some(path) = args.get("file").and_then(Value::as_str) {
-        // 标签页显示真实文件名，和截图里的 traceback 对得上
-        if let Some(name) = Path::new(path.trim()).file_name() {
-            file_name = name.to_string_lossy().to_string();
-        }
-    }
-    // 模型显式给了 output/error 就以它为准；缺省时回读本轮真实回执。
-    // 传了 file 就只认这个脚本的回执，不能拿「最近一次」顶替：
-    // 那会把别的脚本的 stdout 贴到这份代码下面，比空终端更糟。
-    let file_given = args
-        .get("file")
-        .and_then(Value::as_str)
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false);
-    let memo = if file_given {
-        memo_exact(task_dir, &file_name)
-    } else {
-        memo_for(task_dir, &file_name)
-    };
-    let mut output = args
-        .get("output")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let mut error = args
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if output.trim().is_empty() {
-        output = memo.as_ref().map(|m| m.stdout.clone()).unwrap_or_default();
-    }
-    if error.trim().is_empty() {
-        error = memo.as_ref().map(|m| m.stderr.clone()).unwrap_or_default();
-    }
-    let figures = memo.map(|m| m.figures).unwrap_or_default();
+/// 组装模板需要的原始内容（文件读取与运行记录由工具箱提供）
+pub struct ShotInput<'a> {
+    pub file_name: &'a str,
+    pub code: &'a str,
+    pub output: &'a str,
+    pub error: &'a str,
+    pub command: &'a str,
+    pub cwd: &'a str,
+}
 
-    let command = text_arg(args, "command", &format!("python {file_name}"));
-    let cwd = text_arg(args, "cwd", "D:\\code");
+/// 用源码、真实运行输出与命令组装代码图与终端图两份 HTML
+pub fn build(input: &ShotInput<'_>) -> ShotHtml {
     // 缩进参考线按 4 空格一层算，混进 tab 会错位
-    let code = code
+    let code = input
+        .code
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\t', "    ");
-    let output = output.trim_end_matches('\n');
-    let error = error.trim_end_matches('\n');
+    let output = input.output.trim_end_matches('\n');
+    let error = input.error.trim_end_matches('\n');
 
     let code_area = format!(
         "<div style=\"padding:4px 22px 14px 0;\">{}</div>",
         render_rows(&code)
     );
-    let terminal_area = terminal_area(output, error, &command, &cwd);
-    Ok(ShotHtml {
-        code: render_template(&file_name, &code_area, ""),
-        terminal: render_template(&file_name, "", &terminal_area),
-        figures,
-    })
-}
-
-/// `run_python` 执行成功后，把真实回执写进工作区
-///
-/// 写失败不终止工具：脚本本身已经跑完，截图工具还有模型显式传入的 output 兜底。
-/// 但必须在日志里留痕，否则「终端截图为什么是空的」会变成无解问题。
-pub(crate) fn remember_run(task_dir: &Path, args: &Value, content: &str) {
-    let Ok(value) = serde_json::from_str::<Value>(content) else {
-        crate::diag::log("agent", "run_python 回执不是 JSON，未缓存 stdout");
-        return;
-    };
-    let file = text_arg(args, "file_name", "main.py");
-    let memo = RunMemo {
-        file: file.clone(),
-        stdout: value
-            .get("stdout")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        stderr: value
-            .get("stderr")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        figures: value
-            .get("figures")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.get("file").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-    };
-    let dir = task_dir.join(MEMO_DIR);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        crate::diag::log("agent", &format!("创建执行缓存目录失败: {e}"));
-        return;
+    let terminal_area = terminal_area(output, error, input.command, input.cwd);
+    ShotHtml {
+        code: render_template(input.file_name, &code_area, ""),
+        terminal: render_template(input.file_name, "", &terminal_area),
     }
-    let Ok(text) = serde_json::to_string(&memo) else {
-        crate::diag::log("agent", "执行回执序列化失败，未缓存 stdout");
-        return;
-    };
-    for name in [format!("{}.json", memo_key(&file)), "latest.json".to_string()] {
-        if let Err(e) = std::fs::write(dir.join(&name), &text) {
-            crate::diag::log("agent", &format!("写执行缓存 {name} 失败: {e}"));
-        }
-    }
-}
-
-/// 读某次执行的缓存：先按文件名找，找不到再用最近一次（内联代码时用）
-fn memo_for(task_dir: &Path, file_name: &str) -> Option<RunMemo> {
-    memo_exact(task_dir, file_name)
-        .or_else(|| read_memo(&task_dir.join(MEMO_DIR).join("latest.json")))
-}
-
-/// 只按文件名找：传了 `file` 时必须用这个，避免串到别的脚本
-fn memo_exact(task_dir: &Path, file_name: &str) -> Option<RunMemo> {
-    read_memo(&task_dir.join(MEMO_DIR).join(format!("{}.json", memo_key(file_name))))
-}
-
-fn read_memo(path: &Path) -> Option<RunMemo> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-/// 缓存键：只留文件名里安全的字符，防止 `../` 之类写到目录外
-fn memo_key(file_name: &str) -> String {
-    let base = Path::new(file_name)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("main.py");
-    base.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-fn text_arg(args: &Value, key: &str, fallback: &str) -> String {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(fallback)
-        .to_string()
-}
-
-/// 读取工作区里的源码文件；没传 `file` 返回 None
-///
-/// 路径必须是工作区内的相对路径：绝对路径、`..`、盘符一律拒绝，
-/// 否则模型可以借截图工具读走工作区外的文件。
-fn read_source_file(args: &Value, task_dir: &Path) -> Result<Option<String>> {
-    let Some(raw) = args
-        .get("file")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(None);
-    };
-    let relative = Path::new(raw);
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|part| !matches!(part, std::path::Component::Normal(_)))
-    {
-        return Err(AppError::Api(format!(
-            "code_shot 的 file 必须是工作区内的相对路径: {raw}"
-        )));
-    }
-    let path = task_dir.join(relative);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| AppError::Api(format!("code_shot 读取 {} 失败: {e}", path.display())))?;
-    Ok(Some(text))
 }
 
 /// 把两块区域塞进固定模板；不需要的那块传空串
@@ -551,16 +355,22 @@ fn output_block(output: &str, error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn make<'a>(code: &'a str, output: &'a str) -> ShotInput<'a> {
+        ShotInput {
+            file_name: "main.py",
+            code,
+            output,
+            error: "",
+            command: "python main.py",
+            cwd: "D:\\code",
+        }
+    }
 
     /// 代码里的 HTML 标签必须转义，否则整张图会被解析成一堆元素
     #[test]
     fn escapes_code_and_fills_every_placeholder() {
-        let shot = build(
-            &json!({ "code": "print('<b>hi</b>')", "output": "hi" }),
-            &std::env::temp_dir().join("qingqian-codeshot-none"),
-        )
-        .expect("应生成截图");
+        let shot = build(&make("print('<b>hi</b>')", "hi"));
         // 着色后 `print` 会被包进 span，所以只能按片段断言
         assert!(shot.code.contains(">print</span>"), "print 没有被渲染出来");
         assert!(shot.code.contains("&lt;b&gt;"), "代码里的标签没有被转义");
@@ -573,110 +383,13 @@ mod tests {
         assert!(!shot.terminal.contains(">print</span>"), "终端图不该带代码");
     }
 
-    /// 空代码要直接报错，不能渲染出一张空窗口
-    #[test]
-    fn rejects_empty_code() {
-        let dir = std::env::temp_dir();
-        let err = build(&json!({ "code": "   " }), &dir).expect_err("空代码不应通过");
-        assert!(err.to_string().contains("两者都没有"), "{err}");
-    }
-
-    /// 传了 file 就以磁盘上的源码为准：截图与执行的必须是同一份
-    #[test]
-    fn prefers_real_source_file() {
-        let dir = std::env::temp_dir().join("qingqian-codeshot-file");
-        std::fs::create_dir_all(&dir).expect("建临时目录失败");
-        std::fs::write(dir.join("analysis.py"), "print('from real file')").expect("写源码失败");
-        let shot = build(
-            &json!({
-                "file": "analysis.py",
-                "code": "print('stale copy')",
-                "output": "from real file"
-            }),
-            &dir,
-        )
-        .expect("应读取真实文件");
-        assert!(shot.code.contains("from real file"));
-        assert!(!shot.code.contains("stale copy"), "file 优先，code 应被忽略");
-        assert!(shot.code.contains("analysis.py"), "标签页要显示真实文件名");
-    }
-
-    /// 不允许用 ../ 或绝对路径读到工作区之外
-    #[test]
-    fn rejects_source_file_outside_workspace() {
-        let dir = std::env::temp_dir().join("qingqian-codeshot-file");
-        std::fs::create_dir_all(&dir).expect("建临时目录失败");
-        for bad in ["../secret.txt", "C:\\Windows\\win.ini", "/etc/passwd"] {
-            let err = build(&json!({ "file": bad, "output": "" }), &dir)
-                .expect_err("越界路径必须被拒绝");
-            assert!(err.to_string().contains("相对路径"), "{bad}: {err}");
-        }
-    }
-
     /// 行号与关键字着色：这是「像编辑器」的最低要求
     #[test]
     fn renders_line_numbers_and_keyword_colors() {
-        let shot = build(
-            &json!({ "code": "def add(a, b):\n    return a + b" }),
-            &std::env::temp_dir().join("qingqian-codeshot-none"),
-        )
-        .expect("应生成截图");
+        let shot = build(&make("def add(a, b):\n    return a + b", ""));
         assert!(shot.code.contains(">1</div>"));
         assert!(shot.code.contains(">2</div>"));
         assert!(shot.code.contains(C_KW), "def 应该按关键字上色");
         assert!(shot.code.contains(C_KWC), "return 应该按控制流上色");
-    }
-
-    /// 截图里只有代码和终端，不出现任何浮窗图片
-    #[test]
-    fn never_embeds_figure_overlay() {
-        let shot = build(
-            &json!({ "code": "print(1)", "output": "1", "image": "fig.png" }),
-            &std::env::temp_dir().join("qingqian-codeshot-none"),
-        )
-        .expect("多余参数不该让截图失败");
-        for html in [&shot.code, &shot.terminal] {
-            assert!(
-                !html.contains("data:image/png;base64,"),
-                "代码截图里不该再叠图表"
-            );
-        }
-    }
-
-    /// 模型漏传 output 时，终端内容必须来自 run_python 的真实回执
-    #[test]
-    fn terminal_uses_run_memo_when_output_is_missing() {
-        let dir = std::env::temp_dir().join("qingqian-codeshot-memo");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("建临时目录失败");
-        std::fs::write(dir.join("analysis.py"), "print('ok')").expect("写源码失败");
-        remember_run(
-            &dir,
-            &json!({ "file_name": "analysis.py" }),
-            &json!({
-                "ok": true,
-                "stdout": "MAE=1.23",
-                "stderr": "",
-                "figures": [{ "file": "/tmp/fig-1.png" }]
-            })
-            .to_string(),
-        );
-
-        let shot = build(&json!({ "file": "analysis.py" }), &dir).expect("应读到真实回执");
-        assert!(
-            shot.terminal.contains("MAE=1.23"),
-            "终端图没有自动读取真实 stdout: {}",
-            shot.terminal
-        );
-        assert_eq!(shot.figures, vec!["/tmp/fig-1.png"]);
-
-        // 模型显式给的 output 仍然优先
-        let shot = build(
-            &json!({ "file": "analysis.py", "output": "explicit-output" }),
-            &dir,
-        )
-        .expect("显式 output 应可用");
-        assert!(shot.terminal.contains("explicit-output"));
-        assert!(!shot.terminal.contains("MAE=1.23"));
     }
 }

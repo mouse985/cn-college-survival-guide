@@ -13,6 +13,7 @@ import {
   startQuizQueue,
   stopQuizQueue,
 } from "../api";
+import { confirmDialog } from "../dialog";
 import { pushBackHandler } from "../backNav";
 
 interface Props {
@@ -150,7 +151,12 @@ export default function QuizPage({ uid, course, activities, onBack }: Props) {
 
   const start = async (act: Activity) => {
     if (polling) return;
-    if (!confirm(`将对「${act.name_one || "随堂练习"}」执行 AI 作答并提交，提交后不可撤销。继续？`)) {
+    const ok = await confirmDialog({
+      title: "AI 作答提交",
+      message: `将对「${act.name_one || "随堂练习"}」执行 AI 作答并提交，提交后不可撤销。`,
+      confirmText: "继续",
+    });
+    if (!ok) {
       return;
     }
     setActive(act.id);

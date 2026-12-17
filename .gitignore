@@ -45,7 +45,9 @@ local.properties
 packages/
 
 # 加密建库工具（内含密钥）与字库源数据：不进入公开仓库
-/tools/
+/tools/*
+!/tools/export-dataflow-mp4.mjs
+!/tools/xiaoyuan-dataflow.html
 /src-tauri/data/xiaoyuan/synth/
 /src-tauri/data/xiaoyuan/synth2/
 /src-tauri/data/xiaoyuan/dirt/
@@ -131,3 +133,8 @@ src-tauri/gen/android/app/src/main/jniLibs/
 
 # Android 打包用的资源快照：由 src-tauri/data 同步过去，不入库避免重复
 /src-tauri/gen/android/app/src/main/assets/data/
+/科研助手-科研全流程开发计划V2.md
+/内置浏览器智能体接管.md
+/tools
+/参考项目
+/评分

@@ -1,0 +1,33 @@
+# [qingqian] vendored from codex-rs/protocol（裁剪子集）：只保留沙箱体系与终端执行栈用到的模块。
+# 包名保留 codex-protocol，vendored crate 的 use codex_protocol:: 路径零改动。
+# 原 crate 的 TS/JSONSchema 派生宏依赖（ts-rs/schemars/strum）为 crates.io 依赖，直接保留。
+[package]
+edition = "2024"
+name = "codex-protocol"
+version = "0.1.0"
+
+[lib]
+name = "codex_protocol"
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+chardetng = "0.1.17"
+codex-utils-absolute-path = { path = "../absolute-path" }
+codex-utils-path-uri = { path = "../path-uri" }
+derive_more = { version = "2", features = ["debug"] }
+schemars = "0.8.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+strum = "0.27.2"
+strum_macros = "0.28.0"
+thiserror = "2.0.17"
+ts-rs = { version = "11", features = [
+    "uuid-impl",
+    "serde-json-impl",
+    "no-serde-warnings",
+] }
+globset = "0.4"
+tracing = "0.1.44"
+wildmatch = "2.6.1"
+encoding_rs = "0.8.35"

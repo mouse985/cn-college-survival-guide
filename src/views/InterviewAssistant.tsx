@@ -25,6 +25,7 @@ import {
   interviewStatus,
   interviewStop,
 } from "../api";
+import { confirmDialog } from "../dialog";
 import {
   DEFAULT_OVERLAY_STYLE,
   loadOverlayStyle,
@@ -394,7 +395,13 @@ export default function InterviewAssistant({ onBack, onOpenAgentConfig }: Props)
   };
 
   const clearContext = async () => {
-    if (!confirm("清空主上下文？两个智能体将不再记得之前的对话。")) return;
+    const ok = await confirmDialog({
+      title: "清空上下文",
+      message: "清空主上下文？两个智能体将不再记得之前的对话。",
+      confirmText: "清空",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await iaContextClear();
       await refreshContext();

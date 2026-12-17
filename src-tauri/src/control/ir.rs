@@ -114,12 +114,31 @@ impl AttachmentKind {
     }
 }
 
-/// 题目附件（已下载到该题工作区）
+/// 题目附件（主控供给阶段已下载到该题工作区）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
     pub path: PathBuf,
     pub kind: AttachmentKind,
+    /// 下载来源（页面链接，或 objectId 标记），排查与追溯用
+    pub source_url: String,
+}
+
+impl Attachment {
+    /// 主控供给阶段构造；做题端与模型没有写入口
+    pub fn new(
+        name: impl Into<String>,
+        path: PathBuf,
+        kind: AttachmentKind,
+        source_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            path,
+            kind,
+            source_url: source_url.into(),
+        }
+    }
 }
 
 /// 客观题选项
@@ -212,6 +231,8 @@ pub struct QuestionMeta {
     pub score: Option<f32>,
     /// 所属大题/章节
     pub section: Option<String>,
+    /// 场景事实（课程名/章节/页面标题）：主控采集，注入审题、质检、做题题面
+    pub course: Option<String>,
 }
 
 /// 归一化后的题目
@@ -279,7 +300,7 @@ impl QuestionIR {
         if self.index == 0 {
             return Err(format!("题 {} 的卷内序号必须从 1 开始", self.qid));
         }
-        if self.stem.trim().is_empty() {
+        if self.stem.trim().is_empty() && self.attachments.is_empty() {
             return Err(format!("题 {} 的题干为空", self.qid));
         }
         if !(0.0..=1.0).contains(&self.confidence) {
@@ -407,6 +428,20 @@ mod tests {
     }
 
     #[test]
+    fn empty_stem_passes_only_with_attachments() {
+        let mut ir = sample(QuestionKind::Subjective, Vec::new());
+        ir.stem = String::new();
+        assert!(ir.validate().is_err());
+        ir.attachments.push(Attachment::new(
+            "题目.docx".to_string(),
+            std::path::PathBuf::from("q-1/题目.docx"),
+            AttachmentKind::Document,
+            "objectId=1".to_string(),
+        ));
+        assert!(ir.validate().is_ok());
+    }
+
+    #[test]
     fn choice_needs_two_options() {
         let ir = sample(QuestionKind::Single, vec![option("A", "甲")]);
         assert!(ir.validate().is_err());
@@ -500,5 +535,12 @@ mod tests {
         assert_eq!(AttachmentKind::from_name("report.docx"), AttachmentKind::Document);
         assert_eq!(AttachmentKind::from_name("data.csv"), AttachmentKind::Data);
         assert_eq!(AttachmentKind::from_name("a.bin"), AttachmentKind::Other);
+    }
+
+    #[test]
+    fn attachment_records_source() {
+        let attachment = Attachment::new("报告.docx", PathBuf::from("q-1/报告.docx"), AttachmentKind::Document, "objectId=abc");
+        assert_eq!(attachment.name, "报告.docx");
+        assert_eq!(attachment.source_url, "objectId=abc");
     }
 }

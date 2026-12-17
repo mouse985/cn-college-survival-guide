@@ -224,6 +224,7 @@ pub(crate) async fn web_login(
         dept: session.info.dept.clone(),
         stu_no: session.info.stu_no.clone(),
         cookies: credential.cookies,
+        local_storage: BTreeMap::new(),
         saved_at: store::now_unix(),
     });
     state.store.save(&data)?;
@@ -332,7 +333,7 @@ pub(crate) async fn add_rencaiya_account(
 ) -> Result<AccountInfo> {
     // 直连 SSO 登录页：跳过 ims 首页的 SPA，避免华为 WebView 拦截 https→http 跳转后卡在 logo
     let login_url = platform::rencaiya_login_url();
-    let cookie_text = platform::login_web(&app, &login_url).await?;
+    let (cookie_text, local_storage) = platform::login_web(&app, &login_url).await?;
     let cookies = parse_cookie_string(&cookie_text);
     let token = cookies
         .get("token")
@@ -346,6 +347,10 @@ pub(crate) async fn add_rencaiya_account(
         .await
         .map_err(|e| AppError::Login(format!("博思凭证校验失败: {e}")))?;
 
+    // 登录完成、uid 已知：把登录用的临时浏览器身份整体归入平台账号节点。
+    // 之后认证/考试窗口直接用节点身份，登录态不再丢失。
+    platform::adopt_login_web(&app, &uid).await?;
+
     let mut data = state.store.load()?;
     data.accounts
         .retain(|a| !(a.platform == Platform::RenCaiYa && a.uid == uid));
@@ -358,6 +363,7 @@ pub(crate) async fn add_rencaiya_account(
         dept: None,
         stu_no: None,
         cookies: cookies.clone(),
+        local_storage,
         saved_at: store::now_unix(),
     });
     state.store.save(&data)?;
@@ -376,6 +382,59 @@ pub(crate) async fn add_rencaiya_account(
         auth_expires_at: None,
         error: None,
     })
+}
+
+/// 内置浏览器里登录了人才呀：把整套 cookie 回写到对应平台账号节点。
+///
+/// 平台账号节点是凭据唯一来源；这里不关心窗口来自哪次操作，只要是人才呀的
+/// 登录态就按 token 核实 uid，覆盖该账号节点（账号不在库里就补一条）。
+/// 每次页面加载都会调到这里，所以先拿 token 和库里比一遍，已同步就立刻返回，
+/// 不重复打网络。
+pub(crate) fn sync_browser_rencaiya_login(list: Vec<(String, String)>) -> Result<()> {
+    let cookies: BTreeMap<String, String> = list.into_iter().collect();
+    let token = cookies.get("token").cloned().unwrap_or_default();
+    if token.is_empty() {
+        return Ok(());
+    }
+    let store = crate::store::AccountStore::new();
+    let mut data = store.load()?;
+    if data
+        .accounts
+        .iter()
+        .any(|a| a.platform == Platform::RenCaiYa && a.cookies.get("token") == Some(&token))
+    {
+        return Ok(());
+    }
+    let client = api::rencaiya::RenCaiYaClient::new(token.clone())?;
+    let (uid, name) = tauri::async_runtime::block_on(client.user_info())
+        .map_err(|e| AppError::Login(format!("内置浏览器登录核实失败: {e}")))?;
+    if let Some(acc) = data
+        .accounts
+        .iter_mut()
+        .find(|a| a.platform == Platform::RenCaiYa && a.uid == uid)
+    {
+        acc.cookies = cookies;
+        acc.saved_at = store::now_unix();
+    } else {
+        data.accounts.push(StoredAccount {
+            platform: Platform::RenCaiYa,
+            uid: uid.clone(),
+            fid: String::new(),
+            name,
+            school: None,
+            dept: None,
+            stu_no: None,
+            cookies,
+            local_storage: BTreeMap::new(),
+            saved_at: store::now_unix(),
+        });
+    }
+    store.save(&data)?;
+    crate::diag::log(
+        "rencaiya",
+        &format!("内置浏览器登录已回写平台账号节点：uid={uid}"),
+    );
+    Ok(())
 }
 
 /// 退出博思账号：删除本地凭证与内存 token

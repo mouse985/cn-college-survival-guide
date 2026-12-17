@@ -12,6 +12,41 @@ pub enum Platform {
     RenCaiYa,
 }
 
+impl Platform {
+    /// 目录名里的平台标识：只允许小写字母，避免大小写不敏感的文件系统互相覆盖
+    pub fn slug(&self) -> &'static str {
+        match self {
+            Platform::Chaoxing => "chaoxing",
+            Platform::RenCaiYa => "rencaiya",
+        }
+    }
+}
+
+/// 三大智能体：模型配置按它分目录存放
+///
+/// 与 `interview_agent::config::AgentKind`（主控/面试者）不是一个概念：
+/// 这里区分的是「哪个业务的模型配置」，那一层区分的才是「面试助手内部哪个角色」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentKind {
+    /// 做题助手
+    Answer,
+    /// 面试助手
+    Interview,
+    /// 科研助手
+    Research,
+}
+
+impl AgentKind {
+    /// 模型配置目录名
+    pub fn dir_name(&self) -> &'static str {
+        match self {
+            AgentKind::Answer => "answer",
+            AgentKind::Interview => "interview",
+            AgentKind::Research => "research",
+        }
+    }
+}
+
 /// 一个已登录的账号（来自设备上某个学习通包，或网页登录）
 #[derive(Serialize, Clone, Debug)]
 pub struct AccountInfo {
@@ -59,6 +94,10 @@ pub struct StoredAccount {
     pub stu_no: Option<String>,
     /// 网页登录拿到的整套 Cookie（UID/_uid/uf/_d/vc3 等）
     pub cookies: BTreeMap<String, String>,
+    /// 页面 localStorage 快照：人才呀 ims 端会话靠页面自写的 localStorage，
+    /// 登录落到目标页后抓取，建认证窗口时在建窗前回填。老数据没有该字段时为空。
+    #[serde(default)]
+    pub local_storage: BTreeMap<String, String>,
     /// 登录时间，unix 秒
     pub saved_at: i64,
 }
@@ -964,6 +1003,10 @@ pub struct WorkQuestion {
     /// 题干附件（文件形式下发的题目）
     #[serde(default)]
     pub attachments: Vec<WorkAttachment>,
+    /// 场景事实（课程名/章节/页面标题）：入口采集后填入，None = 来源没给。
+    /// 只作中性事实注入审题/质检/做题题面，不作任何推断依据。
+    #[serde(default)]
+    pub course: Option<String>,
 }
 
 /// 一份问卷（服务端渲染页解析结果）
@@ -1110,7 +1153,7 @@ impl StudentProfile {
 }
 
 /// AI 配置的展示视图（API Key 永远不完整回传前端）
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug)]
 pub struct AiConfigView {
     pub configured: bool,
     /// 已脱敏的 Key，如 `sk-44c6****ee4`
@@ -1121,6 +1164,19 @@ pub struct AiConfigView {
     pub thinking_scopes: crate::ai_store::ThinkingScopes,
     /// 学生基本信息：全局作答规则
     pub student: StudentProfile,
+    /// 三个助手的工具开关
+    pub tool_toggles: crate::ai_store::ToolToggles,
+    /// 统一模型库（Key 已脱敏）
+    pub models: Vec<crate::ai_store::AiModelView>,
+    /// 各角色显式绑定的模型 id
+    pub role_models: std::collections::BTreeMap<crate::ai_store::Role, Option<String>>,
+    /// 多智能体共用 LLM 设置
+    pub shared_llm: crate::ai_store::SharedLlmSet,
+    /// 各角色就绪状态（类型 + 能力 + Key 的最终结果）
+    pub role_status: std::collections::BTreeMap<
+        crate::ai_store::Role,
+        crate::ai_store::RoleStatusView,
+    >,
 }
 
 /// 一条「正在进行的签到」通知（两平台统一结构）

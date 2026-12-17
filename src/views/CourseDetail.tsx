@@ -21,6 +21,7 @@ import {
   startRenCaiYaHomeworkQueue,
   stopRenCaiYaHomeworkQueue,
 } from "../api";
+import { confirmDialog } from "../dialog";
 import AnswerPad from "./AnswerPad";
 import StudyPad from "./StudyPad";
 import SignDetailPage from "./SignDetailPage";
@@ -264,9 +265,10 @@ export default function CourseDetail({ platform, uid, course, onBack, onOpenSign
     // 主观作业已完成也允许重交：平台会覆盖上一次提交的附件
     const resubmit = hw.homework_style === "1" && hw.work_status === "2";
     const tip = resubmit
-      ? `将对「${hw.name}」（${status}）重新生成并提交，会覆盖上次提交。继续？`
-      : `将对「${hw.name}」（${status}）执行 AI 答题并提交，提交后不可修改。继续？`;
-    if (!confirm(tip)) {
+      ? `将对「${hw.name}」（${status}）重新生成并提交，会覆盖上次提交。`
+      : `将对「${hw.name}」（${status}）执行 AI 答题并提交，提交后不可修改。`;
+    const ok = await confirmDialog({ title: "AI 作答提交", message: tip, confirmText: "继续" });
+    if (!ok) {
       return;
     }
     setHomeworkError(null);

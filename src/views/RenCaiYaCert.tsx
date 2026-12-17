@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
+  AccountInfo,
   RenCaiYaCertCatalogItem,
   RenCaiYaCertification,
   RenCaiYaStatusOption,
@@ -10,7 +11,6 @@ import {
   getRenCaiYaCertLevelOptions,
   getRenCaiYaCertifications,
   getRenCaiYaCertStatusOptions,
-  listRenCaiYaAccounts,
   openRenCaiYaCertPage,
 } from "../api";
 
@@ -30,10 +30,10 @@ const WEB_BASE = "https://ims.rencaiya.vip";
  * 之前只做了后者，所以看到的都是「已完成 / 待完成」——那不是接口漏了数据，
  * 而是两张表本来就不是一回事。
  */
-export default function RenCaiYaCert() {
-  const [uid, setUid] = useState<string | null>(null);
-  const [accountsLoaded, setAccountsLoaded] = useState(false);
-  const [accountError, setAccountError] = useState<string | null>(null);
+export default function RenCaiYaCert({ account }: { account: AccountInfo }) {
+  // 账号由入口卡片绑定：从哪张卡片进来，认证就以谁的身份进行。
+  // 修复「点 A 卡片、认证用 B」：这里绝不再自取「列表第一个可用账号」。
+  const uid = account.uid;
   const [mode, setMode] = useState<"all" | "mine">("all");
 
   // 「全部认证」目录
@@ -66,32 +66,7 @@ export default function RenCaiYaCert() {
   const [levelOptions, setLevelOptions] = useState<RenCaiYaStatusOption[]>([]);
 
   useEffect(() => {
-    let alive = true;
-    listRenCaiYaAccounts()
-      .then((list) => {
-        if (!alive) return;
-        const usable = list.find((a) => a.error === null);
-        if (usable) {
-          setUid(usable.uid);
-        } else {
-          // 全都带错误时把第一条原因带出来，比一句「没有账号」有用
-          const broken = list.find((a) => a.error !== null);
-          setAccountError(broken?.error ?? "没有可用的博思账号");
-        }
-      })
-      .catch((e) => {
-        if (alive) setAccountError(String(e));
-      })
-      .finally(() => {
-        if (alive) setAccountsLoaded(true);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (uid === null) return;
+    if (uid === "") return;
     let alive = true;
     // 字典拿不到不影响列表，只是筛选项为空
     getRenCaiYaCertStatusOptions(uid)
@@ -106,7 +81,7 @@ export default function RenCaiYaCert() {
   }, [uid]);
 
   const loadCatalog = useCallback(async () => {
-    if (uid === null || mode !== "all") return;
+    if (mode !== "all") return;
     setCatalogLoading(true);
     setCatalogError(null);
     try {
@@ -124,7 +99,7 @@ export default function RenCaiYaCert() {
   }, [uid, mode, catalogName, level]);
 
   const loadMine = useCallback(async () => {
-    if (uid === null || mode !== "mine") return;
+    if (mode !== "mine") return;
     setLoading(true);
     setError(null);
     try {
@@ -186,7 +161,7 @@ export default function RenCaiYaCert() {
    * 采集与比对都在官方页面上进行，不拍照、不上传、不调它的人脸接口。
    */
   const openCert = async (item: RenCaiYaCertCatalogItem) => {
-    if (uid === null || opening !== null) return;
+    if (opening !== null) return;
     setOpening(item.agent_id);
     setCatalogError(null);
     try {
@@ -235,11 +210,11 @@ export default function RenCaiYaCert() {
     setPage(1);
   };
 
-  if (accountsLoaded && uid === null) {
+  if (account.error !== null) {
     return (
       <div className="page">
         <div className="empty">
-          <p>{accountError ?? "没有可用的博思账号"}</p>
+          <p>账号 {account.name ?? account.uid} 凭证异常：{account.error}，请先修复该账号再进认证</p>
         </div>
       </div>
     );

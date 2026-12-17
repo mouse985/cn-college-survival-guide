@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    防广告守卫的无障碍服务声明。
+
+    订阅的事件只保留「窗口变化」：typeWindowContentChanged 会在滚动/倒计时时
+    高频触发，订阅它会把功耗拉起来，而开屏广告的跳过按钮出现属于窗口变化。
+
+    flagReportViewIds：规则要按控件 id 命中（穿山甲/优量汇等的跳过按钮）。
+    flagRetrieveInteractiveWindows：部分 SDK 把广告画在独立窗口里，只读
+    rootInActiveWindow 会拿不到。
+
+    isAccessibilityTool="false" 是事实声明：本服务不是为残障用户提供的辅助
+    工具，上架合规说明按发布渠道要求单独准备。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:notificationTimeout="50"
+    android:description="@string/ad_guard_service_desc"
+    android:isAccessibilityTool="false" />

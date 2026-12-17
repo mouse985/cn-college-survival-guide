@@ -244,6 +244,43 @@ export interface SystemLocationReport {
   checkedAt: number;
 }
 
+/** 禁网工具：提权状态（普通权限下只能看清单，不能改规则） */
+export interface NetBlockStatus {
+  platform: string;
+  elevated: boolean;
+}
+
+/** 禁网清单条目：对应 Windows 防火墙里的一对 block 规则（in/out） */
+export interface NetBlockEntry {
+  id: string;
+  name: string;
+  path: string;
+  /** true = 阻断中；false = 已暂停（规则保留，网络已恢复） */
+  enabled: boolean;
+  addedAt: number;
+  /** 提权态下经 netsh 校验规则仍在防火墙里；普通权限下无法读取，为 false */
+  verified: boolean;
+}
+
+/** 运行中进程（同路径多实例已合并） */
+export interface NetBlockProcess {
+  pid: number;
+  name: string;
+  /** 受保护进程读不到路径 → null（此时不能禁网） */
+  path: string | null;
+  /** exe 位于系统目录（%SystemRoot%） */
+  system: boolean;
+  instances: number;
+}
+
+/** 已安装程序（注册表 Uninstall 项解析出的主程序） */
+export interface NetBlockApp {
+  name: string;
+  exe: string | null;
+  location: string;
+  publisher: string | null;
+}
+
 /** 手动选点（GCJ02 坐标 + 逆地理地址），优先级高于教师位置 */
 export interface ManualPoint {
   lat: number;
@@ -868,6 +905,122 @@ export interface ThinkingScopes {
   review: ThinkingLevel;
 }
 
+export type ModelKind = "llm" | "embedding" | "rerank";
+
+export interface ModelCaps {
+  text: boolean;
+  image: boolean;
+  audio: boolean;
+  video: boolean;
+}
+
+export type Role =
+  | "solver-control"
+  | "solver-worker"
+  | "research"
+  | "research-embedding"
+  | "research-rerank"
+  | "interview-coordinator"
+  | "interview-answerer";
+
+export interface SharedLlm {
+  enabled: boolean;
+  source: Role;
+}
+
+export interface SharedLlmSet {
+  solver: SharedLlm;
+  interview: SharedLlm;
+}
+
+export interface AiModelView {
+  id: string;
+  kind: ModelKind;
+  builtin: boolean;
+  provider: string;
+  provider_name: string;
+  base_url: string;
+  key_url: string;
+  model_id: string;
+  display_name: string;
+  key_masked: string;
+  has_key: boolean;
+  caps: ModelCaps;
+  context_window: number;
+  tested_at: string;
+  created_at: string;
+  used_by: Role[];
+}
+
+export interface RoleStatusView {
+  assigned: string | null;
+  effective: string | null;
+  ready: boolean;
+  missing_caps: string[];
+  reason: string;
+}
+
+export interface ToolToggles {
+  solver?: string[] | null;
+  research?: string[] | null;
+  interview?: string[] | null;
+}
+
+export interface PresetModel {
+  label: string;
+  id: string;
+  kind: ModelKind;
+  image: boolean;
+  audio: boolean;
+  video: boolean;
+  context_window: number;
+  hint: string;
+}
+
+export interface PresetProvider {
+  id: string;
+  name: string;
+  short: string;
+  note: string;
+  base_url: string;
+  key_url: string;
+  models: PresetModel[];
+}
+
+export interface ProbeCheck {
+  cap: string;
+  label: string;
+  ok: boolean;
+  ms: number;
+  message: string;
+}
+
+export interface ProbeOutcome {
+  probe_id: string;
+  caps: ModelCaps;
+  checks: ProbeCheck[];
+  duration_ms: number;
+  ok: boolean;
+  summary: string;
+}
+
+export interface AddAiModelResult {
+  view: AiConfigView;
+  id: string;
+}
+
+export interface RecheckResult {
+  view: AiConfigView;
+  result: ProbeOutcome;
+}
+
+export interface ToolkitCatalogItem {
+  name: string;
+  group: string;
+  description: string;
+  default_on: { solver: boolean; research: boolean; interview: boolean };
+}
+
 /** AI 配置展示视图（API Key 永远不完整回传） */
 export interface AiConfigView {
   configured: boolean;
@@ -876,6 +1029,11 @@ export interface AiConfigView {
   model: string;
   thinking_scopes: ThinkingScopes;
   student: StudentProfile;
+  tool_toggles: ToolToggles;
+  models: AiModelView[];
+  role_models: Record<Role, string | null>;
+  shared_llm: SharedLlmSet;
+  role_status: Record<Role, RoleStatusView>;
 }
 
 /* ---------- 青签用户账号（与 src-tauri/src/user_auth.rs 对应） ---------- */
@@ -1085,20 +1243,174 @@ export interface OverlayActivityLine {
 
 /** 对话流的一块：正文段落 / 思考 / 工具签 / 参数 / 回执 / 轮次 / 过程提示 */
 export interface OverlayActivityBlock {
-  kind: "text" | "think" | "tool" | "note" | "args" | "result" | "round";
+  kind: "text" | "think" | "note" | "args" | "result";
   text: string;
-  /** 抬头信息：工具签的耗时、参数与回执块的工具名、轮次块的耗时 */
+  /** 抬头信息：args/result 块的工具名 */
   meta?: string;
-  /** 工具签是否成功；失败用朱砂点 */
-  ok?: boolean;
   /** 正文/思考块是否仍在流式生长 */
   stream?: boolean;
+  /** 说话的是谁：agent=做题智能体（默认，无印），ctrl=主控判断点（带「控」印） */
+  src?: "agent" | "ctrl";
 }
 
 /** 悬浮窗当前动作与对话流 */
 export interface OverlayActivity {
   lines: OverlayActivityLine[];
   blocks: OverlayActivityBlock[];
-  /** 已开始的正文轮数（来源行的「第 N 轮」） */
-  round: number;
+}
+
+/** 网页答题任务的在跑状态（PC 悬浮窗的「网页答题」卡；非队列，单独一路） */
+export interface WebAnswerTask {
+  /** 卡片标题：页面识别完成后是「网页答题 · <页面标题>」 */
+  title: string;
+  running: boolean;
+}
+
+/* ---------- 科研助手（与 src-tauri/src/research/ 对应） ---------- */
+
+/** 科研助手配置视图：模型统一走模型库，这里只有学术平台开关 */
+export interface ResearchConfigView {
+  sources: string[];
+}
+
+/** 智能体推到前端的事件（research_chat 的 Channel 载荷） */
+export type ResearchEvent =
+  | { type: "Round"; round: number }
+  | {
+      type: "Context";
+      round: number;
+      /** 当前科研阶段：规划/检索/扩展与筛选/综合与验证 */
+      stage: string;
+      tool_calls: number;
+      tokens_est: number;
+      budget_tokens: number;
+      model_context_window: number;
+      compressed: number;
+      dropped: number;
+    }
+  | { type: "Token"; text: string }
+  /** 重新附着运行中的会话：当前轮次与未落盘的流式正文 */
+  | { type: "Attached"; round: number; streaming: string }
+  | { type: "ToolCall"; name: string; brief: string }
+  | { type: "ToolResult"; name: string; brief: string; ok: boolean }
+  /** 模型在调工具间隙写给用户的叙述（行动说明 / 阶段小结 / 反思） */
+  | { type: "Note"; round: number; text: string }
+  /** 项目沙箱：一个工具调用等待用户放行（审批卡） */
+  | { type: "Approval"; id: string; name: string; brief: string }
+  | { type: "Citations"; references: unknown[] }
+  | { type: "Key"; note: string; title: string }
+  | { type: "Done"; summary: ResearchSummary }
+  | { type: "Error"; message: string };
+
+/** 收工摘要（Done 事件 / 会话落盘的 summary） */
+export interface ResearchSummary {
+  need: string;
+  rounds: number;
+  /** 会话因连续停滞而停止时的说明；正常收工为 null */
+  stopped_reason: string | null;
+  stats: {
+    total: number;
+    by_source: Record<string, number>;
+    year_range: [number | undefined, number | undefined];
+    chinese_titles: number;
+    chinese_query_done: boolean;
+    queries: number;
+    rounds: number;
+  };
+  queries: string[];
+  wall_secs: number;
+  error?: string | null;
+}
+
+/** 文献条目（会话文献池 / 检索结果） */
+export interface ResearchPaper {
+  title: string;
+  authors?: string[];
+  year?: string;
+  abstract_text?: string;
+  doi?: string;
+  pub_ref?: string;
+  source?: string;
+  pdf_url?: string;
+  journal?: string;
+  citations?: number;
+  sig?: string;
+}
+
+/** 会话侧栏条目 */
+export interface ResearchSessionMeta {
+  id: string;
+  title: string;
+  pinned: boolean;
+  updated_at: number;
+}
+
+/** 会话回放事件（research_get_session 返回的 jsonl 行） */
+export interface ResearchSessionEvent {
+  t: "meta" | "answer" | "tool" | "notice" | "done" | "note";
+  need?: string;
+  text?: string;
+  name?: string;
+  args?: string;
+  result?: unknown;
+  summary?: ResearchSummary;
+}
+
+/** 工程文件夹条目（文件树懒加载节点） */
+export interface ResearchFsEntry {
+  name: string;
+  is_dir: boolean;
+  bytes: number;
+  modified: number;
+}
+
+/** 热安装模块状态（mod_status 返回的每张卡片） */
+export interface ResearchModStatus {
+  name: string;
+  title: string;
+  latest_version: string;
+  installed: boolean;
+  installed_version: string | null;
+  size_hint_mb: number;
+}
+
+/** 模块安装过程事件（research_mod_install 的 Channel 载荷） */
+export type ResearchModEvent =
+  | { type: "Stage"; stage: string }
+  | { type: "Progress"; received: number; total: number | null }
+  | { type: "Log"; line: string; ts_ms: number }
+  | { type: "Done"; version: string }
+  | { type: "Error"; message: string };
+
+/* ---------- 防广告守卫（安卓端） ---------- */
+
+/** 单个 App 的命中统计（只记次数，不记屏幕内容） */
+export interface AdGuardPackageStats {
+  clicked: number;
+  failed: number;
+}
+
+/** 本机累计统计 */
+export interface AdGuardStats {
+  clicked: number;
+  failed: number;
+  /** 节点树为空（Flutter / 游戏引擎）的次数 */
+  emptyTree: number;
+  /** 摇一摇跳转后回退的次数（P3 才启用） */
+  jumpBack: number;
+  /** 最近一次动作时间（unix 毫秒），0 表示还没有动作 */
+  lastAt: number;
+  byPackage: Record<string, AdGuardPackageStats>;
+}
+
+/** 防广告守卫快照：用户开关 + 系统绑定状态 + 统计 */
+export interface AdGuardSnapshot {
+  /** 用户是否开启（系统未授权时也会是 true，用来显示「等待系统授权」） */
+  enabled: boolean;
+  /** 系统是否真的绑定了无障碍服务 */
+  serviceEnabled: boolean;
+  shakeGuard: boolean;
+  /** 内置规则版本，便于排查规则是否随包更新 */
+  rulesVersion: string;
+  stats: AdGuardStats;
 }

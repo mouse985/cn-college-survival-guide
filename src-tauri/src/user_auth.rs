@@ -159,29 +159,25 @@ struct SessionStore {
 }
 
 impl SessionStore {
-    fn new(dir: &Path) -> Self {
-        Self {
-            path: dir.join("auth.json"),
-        }
+    fn new(path: PathBuf) -> Self {
+        Self { path }
     }
 
     fn load(&self) -> Result<Option<Session>> {
-        // 加密文件：直接解密
-        if let Some(bytes) = crate::secret::open(&self.path)? {
-            let session = serde_json::from_slice(&bytes)
-                .map_err(|e| AppError::Store(format!("解析 {} 失败: {e}", self.path.display())))?;
-            return Ok(Some(session));
+        match crate::secret::open(&self.path)? {
+            Some(bytes) => {
+                let session = serde_json::from_slice(&bytes).map_err(|e| {
+                    AppError::Store(format!("解析 {} 失败: {e}", self.path.display()))
+                })?;
+                Ok(Some(session))
+            }
+            // 文件不存在 = 未登录。存在却解不开 = 数据坏了，如实报错，不猜内容。
+            None if !self.path.exists() => Ok(None),
+            None => Err(AppError::Store(format!(
+                "登录态文件无法解密：{}",
+                self.path.display()
+            ))),
         }
-        if !self.path.exists() {
-            return Ok(None);
-        }
-        // 旧明文：解析成功后再立即加密重写，不保留双份
-        let text = std::fs::read_to_string(&self.path)
-            .map_err(|e| AppError::Store(format!("读取 {} 失败: {e}", self.path.display())))?;
-        let session: Session = serde_json::from_str(&text)
-            .map_err(|e| AppError::Store(format!("解析 {} 失败: {e}", self.path.display())))?;
-        crate::secret::seal(&self.path, text.as_bytes())?;
-        Ok(Some(session))
     }
 
     fn save(&self, session: &Session) -> Result<()> {
@@ -200,17 +196,13 @@ impl SessionStore {
 }
 
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Store(format!("取应用数据目录失败: {e}")))?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AppError::Store(format!("创建 {} 失败: {e}", dir.display())))?;
-    Ok(dir)
+    // 青签登录态是「现在是谁」的唯一依据，固定落在 session/auth.json
+    let _ = app;
+    crate::paths::session_file()
 }
 
 fn store_of(app: &tauri::AppHandle) -> Result<SessionStore> {
-    Ok(SessionStore::new(&data_dir(app)?))
+    Ok(SessionStore::new(data_dir(app)?))
 }
 
 fn http() -> Result<reqwest::Client> {
@@ -515,8 +507,8 @@ pub async fn ensure_feature_access(app: &tauri::AppHandle, feature: Feature) -> 
     //
     // 权益以服务端返回为准并落盘为展示缓存。拉取失败时继续用上次缓存，
     // 但缓存本身有 24 小时有效期——"拉不到"不等于"继续可用"。
-    let dir = data_dir(app)?;
-    let entitlements = EntitlementStore::new(&dir);
+    // 权益属于青签账号，落该账号自己的目录
+    let entitlements = EntitlementStore::new(&crate::paths::account(session.user.id)?);
 
     // 会话密钥：失败不阻断本次启动，只记录事件码。
     let keys = match ensure_session(app, &session).await {
@@ -781,5 +773,6 @@ pub fn list_feature_entitlements(app: tauri::AppHandle) -> Result<Vec<FeatureEnt
     let Some(session) = store_of(&app)?.load()? else {
         return Err(AppError::Auth("未检测到青签登录状态".into()));
     };
-    EntitlementStore::new(&data_dir(&app)?).views(session.user.id, entitlement::now())
+    EntitlementStore::new(&crate::paths::account(session.user.id)?)
+        .views(session.user.id, entitlement::now())
 }

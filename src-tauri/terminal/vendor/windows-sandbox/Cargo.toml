@@ -1,0 +1,106 @@
+# [qingqian] vendored from codex-rs/windows-sandbox-rs：workspace 引用改具体版本或 vendored path。
+# codex-otel 不 vendor（拖 codex-api/http-client 内部链）→ 用 vendor/otel 的无遥测占位 crate，
+# 全部入口返回 None（与遥测未初始化行为一致）。
+[package]
+build = "build.rs"
+edition = "2024"
+name = "codex-windows-sandbox"
+version = "0.1.0"
+
+[lib]
+name = "codex_windows_sandbox"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "codex-windows-sandbox-setup"
+path = "src/bin/setup_main/main.rs"
+
+[[bin]]
+name = "codex-command-runner"
+path = "src/bin/command_runner/main.rs"
+
+[[bin]]
+name = "codex-windows-managed-deny-probe"
+path = "src/bin/managed_deny_probe/main.rs"
+
+[dependencies]
+codex-utils-process = { path = "../process" }
+anyhow = "1.0"
+base64 = "0.22.1"
+chrono = { version = "0.4.43", default-features = false, features = [
+    "clock",
+    "std",
+] }
+codex-utils-pty = { path = "../pty" }
+codex-utils-absolute-path = { path = "../absolute-path" }
+codex-utils-string = { path = "../string" }
+dunce = "1.0.4"
+glob = "0.3"
+ignore = "0.4.30"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3"
+tokio = { version = "1", features = ["sync", "rt", "macros", "signal", "time"] }
+tracing-appender = "0.2.3"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+] }
+
+[dependencies.codex-protocol]
+package = "codex-protocol"
+path = "../protocol"
+
+[dependencies.rand]
+default-features = false
+features = ["std", "small_rng"]
+version = "0.8"
+
+[dependencies.dirs-next]
+version = "2.0"
+
+[target.'cfg(windows)'.dependencies]
+codex-otel = { path = "../otel" }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61.2"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemServices",
+    "Win32_System_Environment",
+    "Win32_System_Pipes",
+    "Win32_System_WindowsProgramming",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Console",
+    "Win32_System_RemoteDesktop",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Com",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Authentication_Identity",
+    "Win32_System_Rpc",
+    "Win32_Graphics_Gdi",
+    "Win32_System_StationsAndDesktops",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+]
+
+# [qingqian] dev-deps 剥除 codex 内部 crate（codex-utils-cargo-bin / test-support）
+[dev-dependencies]
+pretty_assertions = "1.4.1"

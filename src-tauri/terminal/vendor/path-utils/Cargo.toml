@@ -1,0 +1,16 @@
+# [qingqian] vendored from codex-rs/utils/path-utils（只含 regular_file 部分）
+[package]
+edition = "2024"
+name = "codex-utils-path"
+version = "0.1.0"
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[lib]
+doctest = false

@@ -1,6 +1,6 @@
 //! 题目工程清理器
 //!
-//! 题目目录在 `<cache>/tools/<kind>/q-<qid>/`，只能按题目整棵删除：
+//! 题目目录在 `<cache>/tools/<平台>/<账号>/<kind>/q-<qid>/`，只能按题目整棵删除：
 //! 按文件类型扫会漏掉 `.tmp` / `.mpl` / `__pycache__`，删完还是一堆残渣。
 //!
 //! **只在用户点「清理题目工程」时调用**：作答期间目录里正躺着未提交的产物，
@@ -50,44 +50,57 @@ pub fn clear(tools_root: &Path) -> Report {
     report
 }
 
-/// 收集 `<tools_root>/<kind>/.mailbox`（`:core` 投递给 `:agent` 的请求/回执）
+/// 收集 `<tools_root>/<平台>/<账号>/<kind>/.mailbox`（`:core` 投递给 `:agent` 的请求/回执）
 fn mailbox_dirs(tools_root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(kinds) = std::fs::read_dir(tools_root) else {
-        return out;
-    };
-    for kind in kinds.flatten() {
-        let path = kind.path().join(".mailbox");
-        if path.is_dir() {
-            out.push(path);
+    for platform in subdirs(tools_root) {
+        for account in subdirs(&platform) {
+            for kind in subdirs(&account) {
+                let path = kind.join(".mailbox");
+                if path.is_dir() {
+                    out.push(path);
+                }
+            }
         }
     }
     out
 }
 
-/// 收集 `<tools_root>/<kind>/q-<qid>`，跳过兄弟文件与非题目目录
+/// 收集 `<tools_root>/<平台>/<账号>/<kind>/q-<qid>`
+///
+/// 目录是「平台 → 账号 → 用途 → 题目」四层：账号再多也不会把别人的题目算进来，
+/// 清理时按题目整棵删，不动账号目录本身。
 fn question_dirs(tools_root: &Path) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
-    let Ok(kinds) = std::fs::read_dir(tools_root) else {
-        return out;
-    };
-    for kind in kinds.flatten() {
-        let Ok(entries) = std::fs::read_dir(kind.path()) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !path.is_dir() || !name.starts_with("q-") {
-                continue;
+    for platform in subdirs(tools_root) {
+        for account in subdirs(&platform) {
+            for kind in subdirs(&account) {
+                for path in subdirs(&kind) {
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if !name.starts_with("q-") {
+                        continue;
+                    }
+                    let bytes = dir_size(&path);
+                    out.push((path, bytes));
+                }
             }
-            let bytes = dir_size(&path);
-            out.push((path, bytes));
         }
     }
     out
+}
+
+/// 列出目录下的一级子目录（读不到就当空）
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
 }
 
 /// 整棵删除；失败只统计，不中断调用方

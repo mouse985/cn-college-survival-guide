@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_mock_location::MockLocationExt;
 
 use super::scripts::MOCK_GEO_SCRIPT;
-use super::window::{BROWSE_WINDOW, BROWSER_WINDOW};
+use super::window::BROWSE_WINDOW;
 
 /// 页面里用来接收坐标更新的通道名。
 ///
@@ -71,11 +71,17 @@ pub(crate) fn mock_geo_update_script(app: &AppHandle) -> String {
 /// 每次加载完成后再补一次「当前坐标」，避免用户改了点却被旧快照覆盖。
 pub fn refresh_mock_geolocation(app: &AppHandle) {
     let script = mock_geo_update_script(app);
-    for label in [BROWSE_WINDOW, BROWSER_WINDOW] {
-        let Some(window) = app.get_webview_window(label) else {
+    if let Some(window) = app.get_webview_window(BROWSE_WINDOW) {
+        if let Err(e) = window.eval(&script) {
+            crate::diag::log("web", &format!("刷新模拟定位失败（{BROWSE_WINDOW}）：{e}"));
+        }
+    }
+    // 多标签浏览器的每个标签都吃同一份坐标
+    for label in super::page::live_tabs(app) {
+        let Some(tab) = app.get_webview(&label) else {
             continue;
         };
-        if let Err(e) = window.eval(&script) {
+        if let Err(e) = tab.eval(&script) {
             crate::diag::log("web", &format!("刷新模拟定位失败（{label}）：{e}"));
         }
     }

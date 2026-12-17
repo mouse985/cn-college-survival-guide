@@ -12,6 +12,11 @@ use super::ir::QuestionIR;
 /// 渲染成纯文本题面
 pub fn render_question(ir: &QuestionIR) -> String {
     let mut out = String::new();
+    // 场景事实（课程/章节/页面标题）：做题端、审题、指挥官共用同一份中性事实
+    if let Some(course) = ir.meta.course.as_deref().filter(|c| !c.trim().is_empty()) {
+        out.push_str(course.trim());
+        out.push_str("\n\n");
+    }
     out.push_str(&ir.stem);
     for media in &ir.stem_media {
         out.push('\n');

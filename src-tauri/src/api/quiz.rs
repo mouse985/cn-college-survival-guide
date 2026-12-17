@@ -459,6 +459,7 @@ fn build_question(index: usize, raw: &Value) -> Result<WorkQuestion> {
         images: images_from_html(content),
         // 随堂练习的题干附件还没接入：这里保持空，避免把作业的附件协议带进来
         attachments: Vec::new(),
+        course: None,
     })
 }
 
@@ -739,9 +740,10 @@ mod tests {
             blanks: 1,
             images: Vec::new(),
             attachments: Vec::new(),
+            course: None,
         };
         let rec = serde_json::json!({
-            "name": "蔡光豪2415010106.docx",
+            "name": "答案文档2415010106.docx",
             "objectid": "oid-1",
             "preview": "https://pan-yz.chaoxing.com/preview/v2/showpreview_1.html",
             "size": "375520",
@@ -781,6 +783,7 @@ mod tests {
             blanks: 1,
             images: Vec::new(),
             attachments: Vec::new(),
+            course: None,
         };
         apply_answer(&mut raw, &question, "青签是青海地区的民间占卜签。", &[]).unwrap();
         assert_eq!(
@@ -810,6 +813,7 @@ mod tests {
             blanks: 1,
             images: Vec::new(),
             attachments: Vec::new(),
+            course: None,
         };
         let rec = serde_json::json!({ "objectid": "oid-1" });
         let err = apply_answer(&mut raw, &question, "A", &[rec]).unwrap_err();

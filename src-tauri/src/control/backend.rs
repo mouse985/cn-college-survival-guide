@@ -11,18 +11,17 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use crate::agent::{
-    AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem, Judge,
-};
+use crate::agent::{AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem};
 use crate::agent_next::progress::ProgressSink;
 use crate::error::Result;
 
 use super::ir::QuestionIR;
 
 /// 做题后端
+///
+/// 交付形态判断不在后端契约里：主控用自己的审题器（`control::judge`）
+/// 判定，做题后端只管答题。
 pub trait SolveBackend {
-    /// 审题：判断交付形态
-    async fn judge(&self, content: &Value) -> Result<Judge>;
     /// 客观题批量作答
     async fn answer_batch(&self, items: &[BatchItem]) -> Result<Vec<BatchAnswer>>;
     /// 单题作答
@@ -36,6 +35,8 @@ pub trait SolveBackend {
         task_dir: &Path,
     ) -> Result<AgentAnswer>;
     /// 带观测与取消的作答（主观题）
+    ///
+    /// `supervisor` 由主控传入：做题循环内主控可观察并提要求（None = 无指挥）。
     async fn answer_instrumented(
         &self,
         question: &QuestionIR,
@@ -43,6 +44,7 @@ pub trait SolveBackend {
         task_dir: &Path,
         sink: &dyn ProgressSink,
         cancel: Option<&AtomicBool>,
+        supervisor: Option<&crate::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<AgentAnswer>;
     /// 构造做题内容
     ///
@@ -52,10 +54,6 @@ pub trait SolveBackend {
 }
 
 impl SolveBackend for AnswerAgent {
-    async fn judge(&self, content: &Value) -> Result<Judge> {
-        AnswerAgent::judge(self, content).await
-    }
-
     async fn answer_batch(&self, items: &[BatchItem]) -> Result<Vec<BatchAnswer>> {
         AnswerAgent::answer_batch(self, items).await
     }
@@ -76,8 +74,9 @@ impl SolveBackend for AnswerAgent {
         task_dir: &Path,
         sink: &dyn ProgressSink,
         cancel: Option<&AtomicBool>,
+        supervisor: Option<&crate::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<AgentAnswer> {
-        AnswerAgent::answer_instrumented(self, ask, task_dir, sink, cancel).await
+        AnswerAgent::answer_instrumented(self, ask, task_dir, sink, cancel, supervisor).await
     }
 
     async fn content_for(&self, question: &QuestionIR, _task_dir: &Path) -> Result<Value> {

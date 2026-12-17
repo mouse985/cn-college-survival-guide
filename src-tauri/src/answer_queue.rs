@@ -136,7 +136,7 @@ pub async fn run(
     {
         let mut state = slot.lock().unwrap();
         state.running = true;
-        state.ai_model = agent.solver().model.clone();
+        state.ai_model = agent.answer_model().to_string();
     }
 
     loop {
@@ -242,13 +242,25 @@ async fn process_one(
         return Ok(());
     }
 
-    let parsed = match work::parse_work(&page.html) {
+    let mut parsed = match work::parse_work(&page.html) {
         Ok(parsed) => parsed,
         Err(e) => {
             finish_item(slot, index, AnswerStatus::Failed, Some(e.to_string()));
             return Err(false);
         }
     };
+    // 场景事实：课程名 + 章节名，注入审题/做题题面/指挥官（中性事实，不作推断依据）
+    {
+        let scene = if item.chapter_name.trim().is_empty() {
+            format!("课程：{}", course.name)
+        } else {
+            format!("课程：{}｜章节：{}", course.name, item.chapter_name.trim())
+        };
+        parsed
+            .questions
+            .iter_mut()
+            .for_each(|q| q.course = Some(scene.clone()));
+    }
     if parsed.questions.is_empty() {
         finish_item(
             slot,
@@ -276,6 +288,11 @@ async fn process_one(
     let _ = std::fs::remove_file(&ambiguous_log);
     let ambiguous: Arc<Mutex<Vec<(usize, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
 
+    // 主控自持审题 + 主控备齐附件：判断与材料供给都不再经过做题智能体
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let supervisor = crate::agent_next::supervisor::ControlSupervisor::new(agent.solver());
+    let mut provision =
+        crate::control::provision::ChaoxingProvisioner::new(&session.client, &parsed.questions);
     let context = AnswerContext {
         agent,
         client: &session.client,
@@ -294,7 +311,8 @@ async fn process_one(
         task_base: artifact_dir.to_path_buf(),
         cancel: slot.lock().unwrap().stop.clone(),
     };
-    let mut control = ControlAgent::new(&backend, &mut source, &sink, &emitter, config);
+    let mut control =
+        ControlAgent::new(&backend, judge, &supervisor, &provision, &mut source, &sink, &emitter, config);
     let result = control.run().await;
 
     // 歧义留痕先落盘：这些题没写回，是这一轮最值得人接手的东西，
@@ -364,324 +382,6 @@ async fn process_one(
             Err(false)
         }
     }
-}
-
-/// 一次作答的结果
-///
-/// `Skipped` 不是错误：安卓上审题判定这题必须用手机端不具备的能力
-/// （预置库之外的 C 扩展、联网、外部程序）时，整题不作答、留空，
-/// 由队列把它计入「未完成」，最终提交交给用户手动点。
-pub(crate) enum AskOutcome {
-    Answered(crate::agent::AgentAnswer),
-    Skipped { reason: String },
-}
-
-/// 一次作答的三态结论（`ask_verdict` 的返回）
-///
-/// 与 [`AskOutcome`] 分开的原因：`Ambiguous` 是**本轮新增的第三种语义**，
-/// 而 `AskOutcome` 被章节测验 / 随堂练习 / 问卷三个队列穷举匹配着
-/// （`work_queue.rs`、`quiz_queue.rs`、`survey_queue.rs`，都不在本模块的改区）。
-/// 在那个三入口里「歧义」的正确处理本来就和「跳过」一致：整题不写回、
-/// 计入未完成、末尾交给人工。所以对外只保留两态，歧义在三入口里退化成
-/// `Skipped`（由 [`ask`] 兼容壳负责翻译），队列本体的 `process_one` 走
-/// [`ask_verdict`] 拿到真三态，才能把歧义与「手机端做不了」分开记账。
-pub(crate) enum AskVerdict {
-    Answered(crate::agent::AgentAnswer),
-    Skipped { reason: String },
-    /// 解析判不出来：不写回、**不重答**（同一题重答几乎必然重现同样的歧义）、
-    /// 计入未完成，原因与模型原文一起留给人工。
-    Ambiguous { reason: String, raw: String },
-}
-
-/// 该不该为这道题的歧义再复核一次（纯判定，便于单测）
-///
-/// 三个条件缺一不查：
-/// - `already`：一次作答只复核一次，别让复核自己套娃；
-/// - 主观题没有「判不出来」这回事，复核对它没有意义；
-/// - `hint` 是复核的入口：原文里连候选都提不出来（空串、纯中文乱答）时，
-///   复核只能瞎猜，比不复核更糟。
-pub(crate) fn should_recheck(kind: &str, hint: Option<&str>, already: bool) -> bool {
-    !already
-        && !QuestionKind::from_kind_str(kind).is_subjective()
-        && matches!(hint.map(str::trim), Some(h) if !h.is_empty())
-}
-
-/// 复核后仍然判不出来的原因文案（纯函数，便于把措辞钉在测试里）
-///
-/// 「歧义」两个字是契约：前端 `needsReview()` 按 `/歧义|待人工|ambiguous/i`
-/// 认待人工，前缀丢了字就退化成「普通跳过」。
-pub(crate) fn recheck_reason(detail: &str) -> String {
-    format!("复核后仍歧义（{detail}）")
-}
-
-/// 复核一次：带着初答候选去查一轮资料，让模型自己决定改判还是维持
-///
-/// 返回 `Some((复核后的答案原文, 本次用的候选))`；`None` = 这一次没复核
-/// （没有候选 / 主观题 / 已复核过）。复核请求本身失败也返回 `None`：
-/// 复核是锦上添花，把它升级成「整题失败」是纯粹的倒退。
-///
-/// 提示词**不在这一层拼**：`Ask::ObjectiveChecked` 的 payload 由
-/// `agent::answer_rechecked` 组装（题面 + `<web_content>` 资料 + 改判/维持指令），
-/// 这里只负责把候选递进去、把结果捞回来。
-pub(crate) async fn recheck(
-    agent: &AnswerAgent,
-    content: serde_json::Value,
-    question: &WorkQuestion,
-    raw: &str,
-    task_dir: &std::path::Path,
-) -> Option<(String, String)> {
-    let hint = work::candidate_hint(question, raw)?;
-    if !should_recheck(&question.kind, Some(&hint), false) {
-        return None;
-    }
-    let second = match agent
-        .answer(
-            crate::agent::Ask::objective_checked(content, hint.clone()),
-            task_dir,
-        )
-        .await
-    {
-        Ok(answer) => answer,
-        Err(e) => {
-            // 复核失败等于没复核：原来的歧义照样交给人工，不在这里升级成失败
-            diag::log("answer", &format!("answer.rechecked 跳过：{e}"));
-            return None;
-        }
-    };
-    Some((crate::agent::sanitize_model_text(&second.text), hint))
-}
-
-/// 单独取一次题面（认证页那条链复核时要自己拼 `Ask::objective_checked`）
-pub(crate) async fn question_content(
-    agent: &AnswerAgent,
-    client: &ChaoxingClient,
-    question: &WorkQuestion,
-    task_dir: &std::path::Path,
-) -> std::result::Result<serde_json::Value, String> {
-    agent
-        .solver()
-        .content_for(client, question, task_dir)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// 一题作答：拼题面 → 交给智能体 → 规范化，返回三态
-///
-/// 客观题的 `content` 与改造前逐字节一致（同样走 `question_prompt` 与题面图片下载），
-/// 只是把「发请求」这一步换成了 `agent.answer`；主观题才会启用工具循环。
-///
-/// 队列本体只调这个函数；需要两态老接口的其它模板走 [`ask`]。
-///
-/// `allow_recheck`：本题允不允许在判出歧义后复核一次。首遍作答传 `true`；
-/// 补答循环传 `false`（那一遍是为了「模型这次没给答案」，同一题不该再查资料）。
-pub(crate) async fn ask_verdict(
-    agent: &AnswerAgent,
-    client: &ChaoxingClient,
-    question: &WorkQuestion,
-    task_dir: &std::path::Path,
-    allow_recheck: bool,
-) -> std::result::Result<AskVerdict, String> {
-    // 新题目：清掉上一题的对话流，让悬浮窗从模型这一题的真实输出重新开始
-    crate::study_overlay::clear_activity();
-    // 每道题一个独立工作区：附件、源码、产物都落在这里，跨题不串味。
-    // 同一题重做时先清空它自己的目录，不继承上一轮的源码与附件。
-    let task_dir =
-        crate::tools::reset_question_dir(task_dir, &question.qid).map_err(|e| e.to_string())?;
-    let task_dir = task_dir.as_path();
-    let solver = agent.solver();
-    let content = solver
-        .content_for(client, question, task_dir)
-        .await
-        .map_err(|e| e.to_string())?;
-    // 复核要用同一份题面：`content` 随后会被 `Ask::objective` 拿走。
-    // 里面只有题干文本与图片 URL，克隆成本可忽略；主观题用不上，也不再单独判断。
-    let recheck_content = content.clone();
-    let ask = if QuestionKind::from_kind_str(&question.kind).is_subjective() {
-        // 先审题：模型读同一份题面，判定该交文字、Word、图片还是图片+Word。
-        // 判定用的就是作答时的 `content`，不再只喂题干字符串——选项里的
-        // 「以附件形式提交」这类要求常在选项文本里。
-        //
-        // 在线编程题是例外：页面自带代码编辑器，提交物就是贴进去的源码，由用户
-        // 自己运行。这是题面事实，不交给审题去判断——同类题被判成 code（交截图）
-        // 时交付形态整个错掉，而页面根本没有上传截图的入口。
-        let judge = if question.kind == "code" {
-            crate::agent::Judge {
-                deliverable: crate::agent::Deliverable::Source,
-                reason: "在线编程题，代码直接填进页面编辑器".to_string(),
-                needs_native: false,
-            }
-        } else {
-            agent
-                .judge(&content)
-                .await
-                .map_err(|e| e.to_string())?
-        };
-        // 安卓端能力边界：审题判定这题必须用预置库之外的 C 扩展、
-        // 必须联网、或必须起外部程序时，整题跳过。
-        // 硬凑一份纯标准库的答案只会交上去一份错的。
-        if crate::runtime::is_android() && judge.needs_native {
-            let reason = judge.reason.clone();
-            diag::log(
-                "answer",
-                &format!(
-                    "题目 {} 需要手机端不具备的能力，整题跳过：{reason}",
-                    question.qid
-                ),
-            );
-            crate::study_overlay::activity("warn", "本题超出手机端能力，已跳过");
-            let _ = std::fs::write(
-                task_dir.join("skipped.txt"),
-                format!("需要手机端不具备的能力：{reason}\n"),
-            );
-            return Ok(AskVerdict::Skipped { reason });
-        }
-        // 题目带了数据文件时，报告里的数字和图表只能从数据里算出来。
-        // 审题偶尔把这题判成纯 document（同一题四次运行给出过 document 与
-        // document_image 两种结论），而 document 的工具表里没有 run_python——
-        // 模型拿着 156 万字节的 csv 却读不了，只能编或交一份空文档。
-        // 这是题目的事实，不该交给不稳定的判定去掷骰子。
-        let deliverable = match judge.deliverable {
-            crate::agent::Deliverable::Document
-                if question
-                    .attachments
-                    .iter()
-                    .any(|item| crate::api::doc::is_data_file(&item.suffix)) =>
-            {
-                diag::log(
-                    "answer",
-                    &format!(
-                        "题目 {} 附带数据文件，交付形态 {} → document_image（保证 run_python 可用）",
-                        question.qid,
-                        judge.deliverable.label()
-                    ),
-                );
-                crate::agent::Deliverable::DocumentWithImage
-            }
-            other => other,
-        };
-        diag::log(
-            "answer",
-            &format!(
-                "题目 {} 交付形态: {} 依据: {}",
-                question.qid,
-                deliverable.label(),
-                judge.reason
-            ),
-        );
-        // 依据随题进入作答上下文：同一题内部共享，跨题时随 messages 丢弃
-        Ask::subjective(content, deliverable, judge.reason)
-    } else {
-        Ask::objective(content)
-    };
-
-    let answer = agent
-        .answer(ask, task_dir)
-        .await
-        .map_err(|e| e.to_string())?;
-    // 信封缺失由 agent\mod.rs:485 统一记 answer.envelope.miss（必须在 strip
-    // 之前判），此处不要再重复判：这里的 text 已经过 sanitize/strip，
-    // 再判一次只会 100% 判成「缺失」，把「信封命中率」这个指标变成恒假的噪声。
-    // 解析层三态（P4.1）：Certain 可以写回；Ambiguous 是「判不出来」，
-    // 不写回也不重答（同一题重答几乎必然重现同一歧义），原因 + 原文交给上层留痕；
-    // `Err` 只留给「这一轮什么都没给」那类**值得重答**的失败。
-    match work::normalize_answer(question, &answer.text) {
-        Ok(work::Normalized::Certain(text)) => Ok(AskVerdict::Answered(
-            crate::agent::AgentAnswer {
-                text,
-                artifacts: answer.artifacts,
-                deliverable: answer.deliverable,
-            },
-        )),
-        Ok(work::Normalized::Ambiguous { reason, raw }) => {
-            diag::log(
-                "answer",
-                &format!(
-                    "answer.ambiguous qid={} kind={} reason={reason}",
-                    question.qid, question.kind
-                ),
-            );
-            // 歧义 = 有疑点，这是复核唯一的触发条件（先答后查，不是先查后答）。
-            // 复核会把「带着候选 + 检索资料」的题面再问一次模型，自己决定改判或维持；
-            // 失败/无候选时原样返回歧义，不会把可解释的歧义变成一次失败。
-            if allow_recheck {
-                if let Some((text, hint)) =
-                    recheck(agent, recheck_content, question, &raw, task_dir).await
-                {
-                    match work::normalize_answer(question, &text) {
-                        Ok(work::Normalized::Certain(final_text)) => {
-                            diag::log(
-                                "answer",
-                                &format!(
-                                    "answer.rechecked resolved qid={} kind={} hint={hint} final={final_text}",
-                                    question.qid, question.kind
-                                ),
-                            );
-                            return Ok(AskVerdict::Answered(crate::agent::AgentAnswer {
-                                text: final_text,
-                                artifacts: answer.artifacts,
-                                deliverable: answer.deliverable,
-                            }));
-                        }
-                        Ok(work::Normalized::Ambiguous {
-                            reason: again,
-                            raw: raw_again,
-                        }) => {
-                            diag::log(
-                                "answer",
-                                &format!(
-                                    "answer.rechecked unresolved qid={} kind={} hint={hint} reason={again}",
-                                    question.qid, question.kind
-                                ),
-                            );
-                            return Ok(AskVerdict::Ambiguous {
-                                reason: recheck_reason(&again),
-                                raw: raw_again,
-                            });
-                        }
-                        Err(e) => {
-                            diag::log(
-                                "answer",
-                                &format!(
-                                    "answer.rechecked unresolved qid={} kind={} hint={hint} reason={e}",
-                                    question.qid, question.kind
-                                ),
-                            );
-                            return Ok(AskVerdict::Ambiguous {
-                                reason: recheck_reason(&e.to_string()),
-                                raw: text,
-                            });
-                        }
-                    }
-                }
-            }
-            Ok(AskVerdict::Ambiguous { reason, raw })
-        }
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// 两态兼容壳：给章节测验 / 随堂练习 / 问卷三个队列用
-///
-/// 歧义在这三个入口的正确语义与「跳过」完全一致：整题不写回、计入未完成、
-/// 末尾等用户手动提交。所以在这里翻译成 `Skipped`，理由里保留「歧义」二字
-/// （前端按 `/歧义|待人工|ambiguous/i` 认待人工），也带上模型原文的头部，
-/// 让人一眼看出模型到底说了什么。
-pub(crate) async fn ask(
-    agent: &AnswerAgent,
-    client: &ChaoxingClient,
-    question: &WorkQuestion,
-    task_dir: &std::path::Path,
-) -> std::result::Result<AskOutcome, String> {
-    Ok(match ask_verdict(agent, client, question, task_dir, true).await? {
-        AskVerdict::Answered(answer) => AskOutcome::Answered(answer),
-        AskVerdict::Skipped { reason } => AskOutcome::Skipped { reason },
-        AskVerdict::Ambiguous { reason, raw } => AskOutcome::Skipped {
-            reason: format!(
-                "解析有歧义，未写回（{reason}；原始输出：{}）",
-                brief_chars(&raw, 80)
-            ),
-        },
-    })
 }
 
 /// 写/清一条「在等」的提示（只影响展示，不参与任何判定）
@@ -848,20 +548,6 @@ pub(crate) fn wait_submit_note(skipped_questions: usize, ambiguous: usize) -> St
     }
 }
 
-/// 把模型原文压成一行并截断：留痕只需要「它到底说了什么」的前几十个字
-///
-/// 歧义原因里带原文是给人看的，换行会把表格状的留痕撑乱，超长的
-/// 思考残留也没有信息量。
-fn brief_chars(text: &str, max: usize) -> String {
-    let one_line = text.replace(['\n', '\r'], " ");
-    let trimmed = one_line.trim();
-    if trimmed.chars().count() <= max {
-        return trimmed.to_string();
-    }
-    let head: String = trimmed.chars().take(max).collect();
-    format!("{head}…")
-}
-
 /// 把本轮歧义题写进**作业级** `answer-ambiguous.txt`（与 `q-<qid>/` 平级）
 ///
 /// 每行一题：时间 / 题号 / 原因 / 模型原始输出（`brief_chars` 压成一行截 80 字）。
@@ -883,7 +569,7 @@ pub(crate) fn write_ambiguous_log(path: &std::path::Path, rows: &[(usize, String
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             index + 1,
             reason,
-            brief_chars(raw, 80)
+            crate::api::work::brief_chars(raw, 80)
         ));
     }
     match std::fs::write(path, body) {
@@ -897,9 +583,8 @@ pub(crate) fn write_ambiguous_log(path: &std::path::Path, rows: &[(usize, String
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        brief_chars, recheck_reason, should_recheck, wait_submit_note, write_ambiguous_log,
-    };
+    use super::{wait_submit_note, write_ambiguous_log};
+    use crate::api::work::{brief_chars, recheck_reason, should_recheck};
 
     #[test]
     fn note_mentions_ambiguity_for_frontend() {
@@ -949,12 +634,6 @@ mod tests {
         // 原始输出压成一行：留痕是给人扫的，换行会把列表撑乱
         assert!(body.contains("原始输出: <answer>A</answer> 补充：因为…"));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn brief_chars_flattens_and_truncates() {
-        assert_eq!(brief_chars("a\nb\rc", 80), "a b c");
-        assert_eq!(brief_chars("一二三四五", 3), "一二三…");
     }
 
     #[test]

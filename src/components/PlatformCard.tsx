@@ -14,6 +14,8 @@ interface Props {
   variant?: "plat" | "tool" | "agent";
   /** 宽卡：占满整行，右侧换成胶囊按钮（智能体配置这类"进入二级"的入口） */
   wide?: boolean;
+  /** 追加的卡片主题类（如科研助手的白配玉绿） */
+  className?: string;
 }
 
 /** 平台入口卡片：独立于账号卡片，点开进入对应平台的网页版 */
@@ -25,11 +27,12 @@ export default function PlatformCard({
   busy = false,
   variant = "plat",
   wide = false,
+  className,
 }: Props) {
   return (
     <button
       type="button"
-      className={`qx-entry${wide ? " is-wide" : ""}`}
+      className={`qx-entry${wide ? " is-wide" : ""}${className ? ` ${className}` : ""}`}
       onClick={onOpen}
       disabled={busy}
     >

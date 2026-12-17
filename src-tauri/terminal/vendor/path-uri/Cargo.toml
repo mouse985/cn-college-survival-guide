@@ -1,0 +1,22 @@
+# [qingqian] vendored from codex-rs/utils/path-uri
+[package]
+edition = "2024"
+name = "codex-utils-path-uri"
+version = "0.1.0"
+
+[dependencies]
+base64 = "0.22.1"
+codex-utils-absolute-path = { path = "../absolute-path" }
+schemars = "0.8.22"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2.0.17"
+ts-rs = { version = "11", features = ["no-serde-warnings"] }
+url = "2"
+urlencoding = "2.1"
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
+serde_json = "1.0.157"
+
+[lib]
+doctest = false

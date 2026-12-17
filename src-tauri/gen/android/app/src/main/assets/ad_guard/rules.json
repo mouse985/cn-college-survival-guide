@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "version": "2026.12.13.1",
+  "budget": {
+    "scanIntervalMs": 150,
+    "maxScanPerWindow": 8,
+    "scanWindowMs": 3000,
+    "maxNodes": 600,
+    "maxDepth": 12
+  },
+  "packages": {
+    "blacklist": [
+      "com.android.systemui",
+      "com.android.settings",
+      "com.android.permissioncontroller",
+      "com.qingqian.app"
+    ],
+    "watch": []
+  },
+  "activityTriggers": [
+    "com.bytedance.sdk.openadsdk.",
+    "com.qq.e.",
+    "com.kwad.",
+    "com.baidu.mobads."
+  ],
+  "viewIdSkip": [
+    "tt_splash_skip_btn",
+    "ksad_skip_view",
+    "gdt_splash_skip"
+  ],
+  "skipTexts": [
+    "^跳过\\s*[0-9一二三四五六七八九十]+\\s*[sS秒]?$",
+    "跳过广告",
+    "点击跳过",
+    "关闭广告"
+  ],
+  "shakeTexts": [
+    "摇一摇",
+    "摇动手机",
+    "晃动手机",
+    "扭一扭",
+    "转动手机"
+  ],
+  "genericSkipNeedsAdContext": true
+}

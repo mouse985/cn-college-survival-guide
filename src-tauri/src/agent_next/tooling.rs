@@ -1,7 +1,6 @@
 //! M3：工具面
 //!
-//! 工具本身仍由 `crate::agent::ToolBox` 执行（那段代码与循环无关，先复用，替换时再迁）。
-//! 这一层只做两件事：
+//! 工具本体在 `crate::toolkit`，`ToolBox` 已是薄适配层。这一层只做两件事：
 //! 1. 把回执包装成「可执行的下一步」——`next` 字段只描述能力，不描述答案；
 //! 2. 联网门槛：题干没有外部事实线索就不把网页工具发给模型。
 //!
@@ -32,7 +31,16 @@ pub fn normalize_arguments(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-const WEB_TOOLS: [&str; 4] = ["web_search", "web_open", "web_fetch", "web_extract"];
+const WEB_TOOLS: [&str; 8] = [
+    "web_search",
+    "web_open",
+    "web_read",
+    "web_fetch",
+    "web_grab",
+    "web_click",
+    "web_type",
+    "web_wait",
+];
 
 /// 主循环需要的工具能力
 pub trait ToolHost {
@@ -49,9 +57,9 @@ pub struct RealToolHost {
 }
 
 impl RealToolHost {
-    pub fn new() -> Self {
+    pub fn new(solver_toggles: Option<Vec<String>>) -> Self {
         Self {
-            inner: ToolBox::new(),
+            inner: ToolBox::with_toggles(solver_toggles),
         }
     }
 }
@@ -88,20 +96,8 @@ pub fn enrich_receipt(tool: &str, deliverable: Deliverable, receipt: String) -> 
 
 fn next_hint(tool: &str, deliverable: Deliverable) -> Option<&'static str> {
     match (tool, deliverable) {
-        ("write_file", Deliverable::Project) => {
-            Some("继续写下一个源文件；文件写齐后用 run_python 跑入口脚本")
-        }
-        ("run_python", Deliverable::DocumentWithImage) => {
-            Some("把 figures 里的图片用 ![说明](绝对路径) 写进正文，再调 markdown_to_docx")
-        }
-        ("run_python", Deliverable::DocumentCode | Deliverable::Project) => {
-            Some("有 figures 就写进正文；接着调 code_shot 生成代码截图和终端运行结果截图")
-        }
-        ("run_python", Deliverable::Image | Deliverable::CodeRun) => {
-            Some("需要截图就调 code_shot（代码题）或 render_html_png（作图题）")
-        }
-        ("run_python", Deliverable::Document) => {
-            Some("把统计结果写进正文，再调 markdown_to_docx")
+        ("apply_patch", Deliverable::Project) => {
+            Some("继续用 apply_patch 补下一个源文件；有改动用 Update File；写齐后用 shell 运行，再调 code_shot 出截图")
         }
         ("code_shot", Deliverable::DocumentCode | Deliverable::Project) => {
             Some("把 code 与 terminal 两张截图用 ![说明](绝对路径) 写进正文，再调 markdown_to_docx")
@@ -387,9 +383,9 @@ mod tests {
             let def = json!({"type": "function", "function": {"name": name}});
             assert!(is_web_definition(&def), "{name} 的定义应被识别");
         }
-        assert!(!is_web_tool("run_python"));
+        assert!(!is_web_tool("apply_patch"));
         assert!(!is_web_definition(
-            &json!({"type": "function", "function": {"name": "run_python"}})
+            &json!({"type": "function", "function": {"name": "apply_patch"}})
         ));
         assert!(WEB_CALL_BUDGET >= 1 && WEB_CALL_BUDGET <= 8, "配额要能兜底也要够用");
     }

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use qingqian_lib::agent::Deliverable;
 use qingqian_lib::agent_next::{
-    self, Platform, StudentProfile, ThinkingLevel, live::LiveAgent, prompt::system_prompt,
+    self, StudentProfile, ThinkingLevel, live::LiveAgent, prompt::system_prompt,
     solver::ReplaySolver, tooling::ReplayToolHost,
 };
 
@@ -496,7 +496,6 @@ fn report_mode(root: &Path) -> Result<(), String> {
             deliverable,
             "",
             &StudentProfile::default(),
-            Platform::Desktop,
             agent_next::budget(deliverable),
         )
         .map(|text| text.chars().count())

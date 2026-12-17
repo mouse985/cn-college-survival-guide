@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { CampusRunPoint } from "../types";
+import { getItem, removeItem, setItem } from "../qqstore";
 import { addBaseTiles } from "../mapTiles";
 import {
   campusRunStatus,
@@ -31,7 +32,7 @@ const DEFAULT_MAX = 3.2;
 
 function loadRoute(): StoredRoute {
   try {
-    const raw = localStorage.getItem(STORE_KEY);
+    const raw = getItem(STORE_KEY);
     if (raw === null) {
       return { points: [], minSpeed: DEFAULT_MIN, maxSpeed: DEFAULT_MAX };
     }
@@ -45,7 +46,7 @@ function loadRoute(): StoredRoute {
     };
   } catch {
     // 存储里是脏数据（手改/版本变更）：直接丢弃，不要带着坏路线启动服务
-    localStorage.removeItem(STORE_KEY);
+    removeItem(STORE_KEY);
     return { points: [], minSpeed: DEFAULT_MIN, maxSpeed: DEFAULT_MAX };
   }
 }
@@ -202,7 +203,7 @@ export default function CampusRun({ onBack }: Props) {
 
   // 配置持久化：重进页面不用重新打点
   useEffect(() => {
-    localStorage.setItem(
+    setItem(
       STORE_KEY,
       JSON.stringify({
         points,

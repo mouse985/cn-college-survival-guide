@@ -5,12 +5,12 @@ import type {
   RenCaiYaHomeworkQueueSnapshot,
 } from "../types";
 import {
-  listRenCaiYaAccounts,
   listRenCaiYaHomeworkQueues,
   scanRenCaiYaPendingHomeworks,
   startRenCaiYaHomeworkQueue,
   stopRenCaiYaHomeworkQueue,
 } from "../api";
+import { confirmDialog } from "../dialog";
 import {
   canSolveHomework,
   listCachedHomeworks,
@@ -57,35 +57,16 @@ function queueText(queue: RenCaiYaHomeworkQueueSnapshot | null): string | null {
  * （客观卷交过就不再列出）；判定口径与课程页、后端 is_pending_solvable 一致；
  * 作答仍走原来的作业 AI 队列（跑在 `:core`），提交成功后自动从汇总里移除。
  */
-export default function RenCaiYaPending() {
-  // 账号列表是本地读取（不联网、不扫课），用来确定用哪个账号的缓存
-  const [accounts, setAccounts] = useState<AccountInfo[]>([]);
-  const [accountsLoaded, setAccountsLoaded] = useState(false);
+export default function RenCaiYaPending({ account }: { account: AccountInfo }) {
+  // 账号由入口卡片绑定（修复「点 A 卡片、作业却是 B」），不再自取
+  // 「列表第一个可用账号」
+  const uid = account.error === null ? account.uid : null;
   const [courses, setCourses] = useState<CachedCourse[]>([]);
   const [queues, setQueues] = useState<RenCaiYaHomeworkQueueSnapshot[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [startingId, setStartingId] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scannedAt, setScannedAt] = useState<number | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    listRenCaiYaAccounts()
-      .then((list) => {
-        if (alive) setAccounts(list);
-      })
-      .catch((e) => {
-        if (alive) setError(String(e));
-      })
-      .finally(() => {
-        if (alive) setAccountsLoaded(true);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const uid = accounts.find((a) => a.error === null)?.uid ?? null;
 
   // 读本地缓存：不发任何网络请求
   useEffect(() => {
@@ -187,9 +168,10 @@ export default function RenCaiYaPending() {
     if (uid === null) return;
     const resubmit = homework.homework_style === "1" && homework.work_status === "2";
     const tip = resubmit
-      ? `将对「${homework.name}」重新生成并提交，会覆盖上次提交。继续？`
-      : `将对「${homework.name}」执行 AI 答题并提交，提交后不可修改。继续？`;
-    if (!confirm(tip)) {
+      ? `将对「${homework.name}」重新生成并提交，会覆盖上次提交。`
+      : `将对「${homework.name}」执行 AI 答题并提交，提交后不可修改。`;
+    const ok = await confirmDialog({ title: "AI 作答提交", message: tip, confirmText: "继续" });
+    if (!ok) {
       return;
     }
     setError(null);
@@ -259,21 +241,14 @@ export default function RenCaiYaPending() {
 
       {error !== null && <div className="banner banner-error">{error}</div>}
 
-      {!accountsLoaded && (
-        <div className="empty">
-          <div className="spinner" />
-          <p>正在读取账号…</p>
-        </div>
-      )}
-
-      {accountsLoaded && uid === null && (
+      {uid === null && (
         <div className="empty">
           <p className="big-dot">◎</p>
-          <p>请先在人才呀平台登录账号</p>
+          <p>账号 {account.name ?? account.uid} 凭证异常：{account.error}，请先修复该账号</p>
         </div>
       )}
 
-      {accountsLoaded && uid !== null && courses.length === 0 && (
+      {uid !== null && courses.length === 0 && (
         <div className="empty">
           <p className="big-dot">◎</p>
           <p>还没有获取过作业数据</p>
@@ -283,7 +258,7 @@ export default function RenCaiYaPending() {
         </div>
       )}
 
-      {accountsLoaded && uid !== null && courses.length > 0 && groups.length === 0 && (
+      {uid !== null && courses.length > 0 && groups.length === 0 && (
         <div className="empty">
           <p className="big-dot">✓</p>
           <p>暂无可作答或可重交的作业</p>

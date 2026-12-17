@@ -275,11 +275,8 @@ fn task_dir(app: &AppHandle) -> Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .map_err(|error| AppError::Api(format!("系统时间异常: {error}")))?
         .as_nanos();
-    let root = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| AppError::Api(format!("缓存目录不可用: {error}")))?
-        .join("xiaoyuan");
+    let root = crate::paths::xiaoyuan_cache()
+        .map_err(|error| AppError::Api(format!("缓存目录不可用: {error}")))?;
     let dir = root.join(format!("task-{stamp}"));
     std::fs::create_dir_all(&dir)
         .map_err(|error| AppError::Api(format!("创建任务目录失败: {error}")))?;
@@ -289,11 +286,8 @@ fn task_dir(app: &AppHandle) -> Result<PathBuf> {
 fn checked_bundle(app: &AppHandle, raw: &str) -> Result<PathBuf> {
     use tauri::Manager;
 
-    let root = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| AppError::Api(format!("缓存目录不可用: {error}")))?
-        .join("xiaoyuan");
+    let root = crate::paths::xiaoyuan_cache()
+        .map_err(|error| AppError::Api(format!("缓存目录不可用: {error}")))?;
     let root = std::fs::canonicalize(&root)
         .map_err(|error| AppError::Api(format!("缓存目录不可用: {error}")))?;
     let dir = std::fs::canonicalize(raw)

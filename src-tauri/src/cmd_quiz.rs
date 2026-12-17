@@ -1,6 +1,6 @@
 //! 随堂练习：取题 → 逐题 AI 作答 → 自动提交
 //!
-//! 与作业/考试同一条 AI 作答链路（`answer_queue::ask` + 单智能体 `AnswerAgent`），
+//! 与作业/考试同一条 AI 作答链路（主控 `ControlAgent` + 单智能体 `AnswerAgent`），
 //! 区别只在题目来源和交卷协议：
 //! - 题目来自随堂练习页里的 `quizList` JSON，不需要解析章节卡片；
 //! - 交卷是整份 JSON 回传，不是表单字段拼装。
@@ -64,12 +64,7 @@ pub(crate) async fn start_quiz_queue(
     course_name: String,
 ) -> Result<QuizQueueSnapshot> {
     let session = state.session(&uid)?;
-    let ai = state.ai_store.load()?;
-    if ai.api_key.trim().is_empty() {
-        return Err(AppError::Api(
-            "尚未接入 AI 模型：请先填写 DeepSeek API Key".into(),
-        ));
-    }
+    state.ai_store.load()?;
 
     // 同一份练习已经在跑：直接回快照，重复点击不报错
     let core_state = core::read_state(&app)?;
@@ -151,6 +146,12 @@ pub(crate) fn get_quiz_queue(
             && q.class_id == class_id
             && q.active_id == active_id
     }))
+}
+
+/// 随堂练习队列清单（PC 悬浮窗轮询用：四类队列快照里没有它，这里单独给）
+#[tauri::command]
+pub(crate) fn list_quiz_queues(app: tauri::AppHandle) -> Result<Vec<QuizQueueSnapshot>> {
+    Ok(core::read_state(&app)?.quizzes)
 }
 
 /// 手动获取题目：只读页面并解析，不调用模型、不提交

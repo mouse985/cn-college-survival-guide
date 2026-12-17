@@ -1,4 +1,5 @@
 import type { RenCaiYaHomework } from "./types";
+import { getItem, setItem } from "./qqstore";
 
 /**
  * 人才呀作业本地缓存。
@@ -35,7 +36,7 @@ function storageKey(uid: string): string {
 
 function read(uid: string): StoredAccount {
   try {
-    const raw = localStorage.getItem(storageKey(uid));
+    const raw = getItem(storageKey(uid));
     if (raw === null) return {};
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== "object") return {};
@@ -48,7 +49,7 @@ function read(uid: string): StoredAccount {
 
 function write(uid: string, data: StoredAccount): void {
   try {
-    localStorage.setItem(storageKey(uid), JSON.stringify(data));
+    setItem(storageKey(uid), JSON.stringify(data));
   } catch {
     // 配额满 / 隐私模式：缓存写不进去不影响课程页本身
   }

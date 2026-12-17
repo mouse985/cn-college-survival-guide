@@ -1,0 +1,12 @@
+# [qingqian] vendored from codex-rs/utils/process
+[package]
+edition = "2024"
+name = "codex-utils-process"
+version = "0.1.0"
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread"] }
+
+[lib]
+doctest = false

@@ -43,8 +43,7 @@ object AgentLauncher {
     /**
      * `:core` 侧的兜底：工具调用超时后停掉 `:agent`。
      *
-     * 正常的 `run_python` 超时由 [PyRuntime] 的看门狗 `halt` 处理；
-     * 这里兜住“连看门狗都没起来”的情况（比如 JNI 卡在初始化）。
+     * 这里兜住「进程卡死」（比如 JNI 卡在初始化）的情况。
      */
     @JvmStatic
     fun stop(): Boolean {

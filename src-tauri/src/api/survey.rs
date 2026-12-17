@@ -155,6 +155,7 @@ pub fn parse_paper(html: &str) -> Result<SurveyPaper> {
             blanks,
             images,
             attachments: Vec::new(),
+            course: None,
         });
     }
 

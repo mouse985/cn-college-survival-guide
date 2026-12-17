@@ -31,13 +31,16 @@ const MAX_CHARS: usize = 15_000;
 /// 智能体是多模态的，附件不能只当纯文本处理：
 /// - `text`：docx 正文，直接拼进题面；
 /// - `images`：docx 内嵌图片（已转成 JPEG data URL），作为多模态图片交给模型；
-/// - `data_path`：csv/json 这类数据文件，落盘后由 `run_python` 读取，
-///   不能把几万行塞进 prompt。
+/// - `data_path`：csv/json 这类数据文件的落盘路径，
+///   不能把几万行塞进 prompt；
+/// - `file_path`：原文档在任务目录里的落盘路径（数据文件与 `data_path`
+///   相同；docx 是主控供给阶段留下的原始文件，供复查与追溯）。
 pub struct ExtractedAttachment {
     pub name: String,
     pub text: String,
     pub images: Vec<String>,
     pub data_path: Option<std::path::PathBuf>,
+    pub file_path: Option<std::path::PathBuf>,
 }
 
 /// 单份附件最多提取的内嵌图片数（再多的多半是版式装饰，白烧 token）
@@ -69,10 +72,108 @@ pub async fn attachment_extract(
                     name,
                     text: String::new(),
                     images: Vec::new(),
-                    data_path: Some(cached),
+                    data_path: Some(cached.clone()),
+                    file_path: Some(cached),
                 });
             }
         }
+    } else if attachment.suffix != "docx" {
+        // 未知格式提前拒绝：不白下载一个读不了的文件
+        return Err(AppError::Api(format!(
+            "题目附件「{name}」是 .{} 格式，当前只能读取 .docx 与 csv 类数据文件；\
+             请让老师把题目另存为 docx 后重新下发",
+            attachment.suffix
+        )));
+    }
+
+    // docx：原文也落盘到任务目录。主控供给阶段会提前调用本函数下载，
+    // 之后做题阶段的重复调用直接从磁盘抽取，不再走网络。
+    if attachment.suffix == "docx" {
+        let docx_path = data_file_path(&name, &attachment.suffix, task_dir);
+        let cached = if docx_path.is_file() {
+            let size = docx_path.metadata().map(|m| m.len()).unwrap_or(0);
+            if size > 0 {
+                Some(
+                    std::fs::read(&docx_path)
+                        .map_err(|e| AppError::Api(format!("题目附件「{name}」读取失败: {e}")))?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let bytes = match cached {
+            Some(bytes) => {
+                crate::diag::log(
+                    "work",
+                    &format!("题目附件「{name}」已存在，跳过下载：{}", docx_path.display()),
+                );
+                bytes
+            }
+            None => {
+                let url = resolve_download_url(client, attachment).await?;
+                let bytes = client
+                    .get_file(&url, REFERER)
+                    .await
+                    .map_err(|e| AppError::Api(format!("题目附件「{name}」下载失败（{url}）: {e}")))?;
+                if bytes.is_empty() {
+                    return Err(AppError::Api(format!(
+                        "题目附件「{name}」下载到 0 字节（{url}）"
+                    )));
+                }
+                if looks_like_html(&bytes) {
+                    return Err(AppError::Api(format!(
+                        "题目附件「{name}」下载到的是网页而不是文件（{url}），链接可能已失效"
+                    )));
+                }
+                crate::diag::log(
+                    "work",
+                    &format!("题目附件「{name}」下载完成：{} 字节（{url}）", bytes.len()),
+                );
+                bytes
+            }
+        };
+
+        let text = docx_text(&bytes)
+            .map_err(|e| AppError::Api(format!("题目附件「{name}」读取失败: {e}")))?;
+        let images = docx_images(&bytes).unwrap_or_else(|e| {
+            // 图片抽取失败不能让整题失败：正文文字仍然可用
+            crate::diag::log("work", &format!("题目附件「{name}」内嵌图片抽取失败: {e}"));
+            Vec::new()
+        });
+
+        let text = trim_text(&text);
+        if text.is_empty() && images.is_empty() {
+            return Err(AppError::Api(format!(
+                "题目附件「{name}」里既没有文字也没有可识别的图片"
+            )));
+        }
+        let text = if text.chars().count() > MAX_CHARS {
+            let truncated: String = text.chars().take(MAX_CHARS).collect();
+            format!("{truncated}\n（附件过长，后面内容已截断）")
+        } else {
+            text
+        };
+        crate::diag::log(
+            "work",
+            &format!(
+                "题目附件「{name}」抽取到 {} 字、{} 张图",
+                text.chars().count(),
+                images.len()
+            ),
+        );
+        // 抽取成功才落盘：损坏的下载内容不缓存，下次重下还有恢复机会
+        std::fs::write(&docx_path, &bytes).map_err(|e| {
+            AppError::Api(format!("写入附件原文失败（{}）: {e}", docx_path.display()))
+        })?;
+        return Ok(ExtractedAttachment {
+            name,
+            text,
+            images,
+            data_path: None,
+            file_path: Some(docx_path),
+        });
     }
 
     let url = resolve_download_url(client, attachment).await?;
@@ -95,73 +196,29 @@ pub async fn attachment_extract(
         &format!("题目附件「{name}」下载完成：{} 字节（{url}）", bytes.len()),
     );
 
-    if is_data_file(&attachment.suffix) {
-        // 数据文件必须原样落盘：模型要写 pandas 代码真的读它，不能抽成文本
-        let path = save_data_file(&name, &attachment.suffix, &bytes, task_dir)?;
-        crate::diag::log(
-            "work",
-            &format!(
-                "题目附件「{name}」作为数据文件落盘：{}（{} 字节）",
-                path.display(),
-                bytes.len()
-            ),
-        );
-        return Ok(ExtractedAttachment {
-            name,
-            text: String::new(),
-            images: Vec::new(),
-            data_path: Some(path),
-        });
-    }
-
-    let text = match attachment.suffix.as_str() {
-        "docx" => docx_text(&bytes)
-            .map_err(|e| AppError::Api(format!("题目附件「{name}」读取失败: {e}")))?,
-        other => {
-            return Err(AppError::Api(format!(
-                "题目附件「{name}」是 .{other} 格式，当前只能读取 .docx 与 csv 类数据文件；\
-                 请让老师把题目另存为 docx 后重新下发"
-            )));
-        }
-    };
-    let images = docx_images(&bytes).unwrap_or_else(|e| {
-        // 图片抽取失败不能让整题失败：正文文字仍然可用
-        crate::diag::log("work", &format!("题目附件「{name}」内嵌图片抽取失败: {e}"));
-        Vec::new()
-    });
-
-    let text = trim_text(&text);
-    if text.is_empty() && images.is_empty() {
-        return Err(AppError::Api(format!(
-            "题目附件「{name}」里既没有文字也没有可识别的图片"
-        )));
-    }
-    let text = if text.chars().count() > MAX_CHARS {
-        let truncated: String = text.chars().take(MAX_CHARS).collect();
-        format!("{truncated}\n（附件过长，后面内容已截断）")
-    } else {
-        text
-    };
+    // 数据文件必须原样落盘：模型要写 pandas 代码真的读它，不能抽成文本
+    let path = save_data_file(&name, &attachment.suffix, &bytes, task_dir)?;
     crate::diag::log(
         "work",
         &format!(
-            "题目附件「{name}」抽取到 {} 字、{} 张图",
-            text.chars().count(),
-            images.len()
+            "题目附件「{name}」作为数据文件落盘：{}（{} 字节）",
+            path.display(),
+            bytes.len()
         ),
     );
     Ok(ExtractedAttachment {
         name,
-        text,
-        images,
-        data_path: None,
+        text: String::new(),
+        images: Vec::new(),
+        data_path: Some(path.clone()),
+        file_path: Some(path),
     })
 }
 
-/// 附件是不是「要用 pandas 读」的数据文件（落盘交给 Python，不进 prompt）
+/// 附件是不是「要用 pandas 读」的数据文件（落盘不进 prompt）
 ///
 /// 公开给输入口用：题目带了数据文件，就说明报告里的数字必须从数据里算，
-/// 交付形态不能只判成纯 Word（那样模型连 run_python 都拿不到）。
+/// 交付形态不能只判成纯 Word。
 pub fn is_data_file(suffix: &str) -> bool {
     matches!(suffix, "csv" | "tsv" | "txt" | "json")
 }

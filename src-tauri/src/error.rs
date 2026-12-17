@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde::ser::SerializeMap;
 
 /// 传输层中断的细分类型：决定「等一会儿」还是「立刻换连接」
 ///
@@ -91,6 +92,11 @@ pub enum AppError {
     #[error("网页登录失败: {0}")]
     Platform(String),
 
+    /// 本地终端（PTY 底座）链路失败。与 `Platform` 分开：那边的文案是
+    /// 「网页登录失败」，终端错误套上去会误导用户去重新登录。
+    #[error("本地终端失败: {0}")]
+    LocalShell(String),
+
     /// 页面结构与适配规则不匹配（站点改版 / 还没适配的站点）。
     /// 与 `Platform` 分开：那边的文案是「网页登录失败」，套在
     /// 「这个页面还没有适配规则」上会让人以为要去重新登录。
@@ -114,7 +120,29 @@ pub enum AppError {
 
     #[error("IO 错误: {0}")]
     Io(String),
+
+    /// 禁网工具（Windows 防火墙规则）链路失败。
+    /// 与 Io 分开：失败原因几乎都来自 netsh / 提权 / 规则校验，
+    /// 前端据此渲染「需要管理员」等针对性引导。
+    #[error("禁网失败: {0}")]
+    NetBlock(String),
+
+    /// 智能体配置缺失（主动提示场景）：agent 标识哪个智能体，前端据此弹引导卡
+    /// 并跳到对应配置页；message 是给用户看的完整说明。
+    /// 其余变体前端拿到的是字符串，唯独这个序列化成结构化对象——
+    /// 前端 parseNeedsSetup 识别后弹「配置 API」跳转，普通 catch 展示不受影响。
+    #[error("{message}")]
+    Config { agent: &'static str, message: String },
 }
+
+/// 智能体标识 → 前端配置页路由名（前端跳转用，与 App.tsx 的 HomeRoute 对齐）。
+/// answer/interview 目前由前端路由表消费（弹卡跳转已支持），后端入口接入 Config
+/// 错误时启用对应常量。
+pub const AGENT_RESEARCH: &str = "research";
+#[allow(dead_code)]
+pub const AGENT_ANSWER: &str = "answer";
+#[allow(dead_code)]
+pub const AGENT_INTERVIEW: &str = "interview";
 
 impl From<std::io::Error> for AppError {
     fn from(e: std::io::Error) -> Self {
@@ -122,12 +150,20 @@ impl From<std::io::Error> for AppError {
     }
 }
 
-// 让错误能跨过 Tauri IPC 边界，前端拿到的是错误消息字符串
+// 让错误能跨过 Tauri IPC 边界：普通错误前端拿到字符串；
+// 配置缺失错误拿到结构化对象（kind/agent/message），驱动「配置 API」引导卡
 impl Serialize for AppError {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
+        if let AppError::Config { agent, message } = self {
+            let mut map = serializer.serialize_map(Some(3))?;
+            map.serialize_entry("kind", "needs-setup")?;
+            map.serialize_entry("agent", agent)?;
+            map.serialize_entry("message", message)?;
+            return map.end();
+        }
         serializer.serialize_str(&self.to_string())
     }
 }

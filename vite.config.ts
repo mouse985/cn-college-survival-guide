@@ -2,11 +2,24 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
+// @ts-expect-error type error without @types/node package
+import path from "node:path";
+// @ts-expect-error type error without @types/node package
+import { fileURLToPath } from "node:url";
 const host = process.env.TAURI_DEV_HOST;
+const dshBridge = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "src/views/research/dsh-bridge");
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
+  resolve: {
+    alias: {
+      "@deepseek-ai/dsh-client-ui-primitives": path.join(dshBridge, "stubs-primitives.tsx"),
+      "@deepseek-ai/dsh-util-workspace-path": path.join(dshBridge, "stubs-workspace.ts"),
+      "simple-icons": path.join(dshBridge, "stubs-simple-icons.ts"),
+      "diff": path.join(dshBridge, "stubs-diff.ts"),
+    },
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

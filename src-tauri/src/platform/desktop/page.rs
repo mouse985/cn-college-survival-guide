@@ -12,10 +12,9 @@ use crate::error::{AppError, Result};
 
 use super::nav::normalize_target;
 use super::scripts::{CERT_REPORT_JS, MARK_PROBE_JS, PAGE_ATTACH_URL_JS, PAGE_FETCH_JS};
-use super::window::INJECTED_WINDOWS;
 
-/// 多标签浏览器的内容 webview 是运行时动态创建的，不在 `INJECTED_WINDOWS`
-/// （那两个是平台自建的顶层窗口）里。这里单独登记，统一轮询才能看到标签页。
+/// 多标签浏览器的内容 webview 是运行时动态创建的，这里单独登记，
+/// 通用答题轮询才能看到标签页。
 static EXTRA_TABS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
 fn extra_tabs() -> &'static Mutex<Vec<String>> {
@@ -30,6 +29,14 @@ pub(crate) fn boot_script() -> String {
     )
 }
 
+/// 认证/考试标签的启动脚本：保留防失焦守卫。
+///
+/// 认证与考试页会检查页面失焦（切窗口/切标签的 anti-cheat），旧的独立认证窗口
+/// 就是带守卫运行的；普通标签才跳过这层。
+pub(crate) fn cert_boot_script() -> String {
+    super::scripts::INJECT_BOOT_JS.to_string()
+}
+
 /// 登记一个标签 webview，并确保轮询线程在跑。
 pub(crate) fn watch_extra_tab(app: &AppHandle, label: &str) {
     {
@@ -41,7 +48,8 @@ pub(crate) fn watch_extra_tab(app: &AppHandle, label: &str) {
     watch_page_marks(app.clone());
 }
 
-fn live_tabs(app: &AppHandle) -> Vec<String> {
+/// 当前还活着的标签 webview label 列表。
+pub(super) fn live_tabs(app: &AppHandle) -> Vec<String> {
     let mut list = extra_tabs().lock().unwrap_or_else(|e| e.into_inner());
     // 标签关闭后 webview 会被销毁，顺手把死标签剔掉，列表不会随着开开关关一直涨
     list.retain(|label| app.get_webview(label).is_some());
@@ -54,18 +62,13 @@ struct DesktopPageBridge {
 
 impl crate::agent::web::PageBridge for DesktopPageBridge {
     fn alive(&self) -> bool {
-        INJECTED_WINDOWS
-            .iter()
-            .any(|label| self.app.get_webview(label).is_some())
-            || !live_tabs(&self.app).is_empty()
+        !live_tabs(&self.app).is_empty()
     }
 
     fn fetch_bytes(&self, url: &str) -> crate::error::Result<Vec<u8>> {
-        let label = INJECTED_WINDOWS
-            .iter()
-            .map(|label| label.to_string())
-            .find(|label| self.app.get_webview(label).is_some())
-            .or_else(|| live_tabs(&self.app).into_iter().next())
+        let label = live_tabs(&self.app)
+            .into_iter()
+            .next()
             .ok_or_else(|| {
                 crate::error::AppError::Api("没有可用的网页窗口，页内抓取已跳过".to_string())
             })?;
@@ -123,13 +126,8 @@ pub(super) fn watch_page_marks(app: AppHandle) {
             std::collections::HashMap::new();
         loop {
             std::thread::sleep(Duration::from_millis(800));
-            // 顶层平台窗口 + 多标签浏览器的标签页，在同一轮里一起探测
-            let mut alive: Vec<String> = INJECTED_WINDOWS
-                .iter()
-                .filter(|label| app.get_webview(label).is_some())
-                .map(|label| label.to_string())
-                .collect();
-            alive.extend(live_tabs(&app));
+            // 多标签浏览器的全部标签页，在同一轮里一起探测
+            let alive = live_tabs(&app);
             if alive.is_empty() {
                 RUNNING.store(false, Ordering::SeqCst);
                 break;
@@ -275,10 +273,8 @@ pub fn dump_dom_path(
     let raw = page_eval(app, label, "document.documentElement.outerHTML")
         .map_err(|e| format!("导出 DOM 失败：{e}"))?;
     let html: String = serde_json::from_str(&raw).unwrap_or(raw);
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("找不到数据目录：{e}"))?
+    let dir = crate::paths::logs()
+        .map_err(|e| format!("找不到日志目录：{e}"))?
         .join("web_dom");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 web_dom 目录失败：{e}"))?;
     let path = dir.join(format!("{label}-{}.html", crate::store::now_unix()));
@@ -325,6 +321,16 @@ fn run_page_command(app: &AppHandle, label: &str, cmd: &str) {
 }
 
 pub fn page_eval(app: &AppHandle, label: &str, js: &str) -> Result<String> {
+    let t0 = crate::diag::now_ms();
+    let out = eval_page_script(app, label, js);
+    let cost = crate::diag::now_ms() - t0;
+    if cost >= 100 {
+        crate::diag::log("web", &format!("[页面脚本慢] {label} {}B {cost}ms", js.len()));
+    }
+    out
+}
+
+fn eval_page_script(app: &AppHandle, label: &str, js: &str) -> Result<String> {
     use webview2_com::ExecuteScriptCompletedHandler;
 
     let webview = app
@@ -368,20 +374,6 @@ pub fn page_eval(app: &AppHandle, label: &str, js: &str) -> Result<String> {
         .map_err(AppError::Platform)
 }
 
-pub fn page_say(app: &AppHandle, label: &str, text: &str, tone: &str) -> Result<()> {
-    let tone = match tone {
-        "ok" | "warn" | "dim" | "done" => tone,
-        _ => "dim",
-    };
-    let text = serde_json::to_string(text)
-        .map_err(|e| AppError::Platform(format!("弹幕内容编码失败: {e}")))?;
-    let js = format!(
-        "try{{window.__qqSay&&window.__qqSay({text},{:?})}}catch(e){{}}",
-        tone
-    );
-    page_eval(app, label, &js).map(|_| ())
-}
-
 pub fn page_glow(app: &AppHandle, label: &str, on: bool) -> Result<()> {
     let js = format!("try{{window.__qqGlow&&window.__qqGlow({on})}}catch(e){{}}");
     page_eval(app, label, &js).map(|_| ())
@@ -406,12 +398,76 @@ pub fn page_detect(app: &AppHandle, label: &str) -> Result<crate::site_detect::D
     Ok(page)
 }
 
+/// 主控手眼路由：`frame` 为空 = 主文档（`page_eval`）；非空 = 按完整 URL
+/// 匹配框架执行（`frame_eval`，宿主特权跨域）。所有识别/写回原语共用
+/// 这一条路由——框架题与主文档题在上层是同一种东西。
+fn eval_routed(app: &AppHandle, label: &str, frame: &str, js: &str) -> Result<String> {
+    if frame.is_empty() {
+        page_eval(app, label, js)
+    } else {
+        super::frame::frame_eval(app, label, frame, js)
+    }
+}
+
+/// 识别一个"视图"：`frame` 为空识别主文档，非空识别对应框架。
+#[cfg(target_os = "windows")]
+pub fn page_detect_in(app: &AppHandle, label: &str, frame: &str) -> Result<crate::site_detect::DetectPage> {
+    let url = if frame.is_empty() {
+        app.get_webview(label)
+            .and_then(|window| window.url().ok())
+            .map(|url| url.to_string())
+            .unwrap_or_default()
+    } else {
+        frame.to_string()
+    };
+    let raw = eval_routed(app, label, frame, &crate::site_detect::detect_js())?;
+    let page = crate::site_detect::parse(&url, &raw).map_err(AppError::Platform)?;
+    crate::diag::log(
+        "web",
+        &format!(
+            "[{label}] 页面识别：{}；指纹={}；{url}",
+            page.summary(),
+            page.fingerprint
+        ),
+    );
+    Ok(page)
+}
+
+/// 整卷回读用：主文档 + 全部子框架的识别结果合并成一张视图。
+/// 框架题（`PageQuestion.frame` 非空）只在这里能被回读看到。
+#[cfg(target_os = "windows")]
+pub fn page_detect_all(app: &AppHandle, label: &str) -> Result<crate::site_detect::DetectPage> {
+    let mut page = page_detect_in(app, label, "")?;
+    match super::frame::frame_urls(app, label) {
+        Ok(urls) => {
+            for url in urls {
+                if url == page.url {
+                    continue; // 主框架与主文档同址，不重复识别
+                }
+                if let Ok(fp) = page_detect_in(app, label, &url) {
+                    for mut q in fp.questions {
+                        q.frame = url.clone();
+                        page.questions.push(q);
+                    }
+                }
+            }
+            crate::diag::log(
+                "web",
+                &format!("[{label}] 整卷回读（含框架）：{} 个视图", page.questions.len()),
+            );
+        }
+        Err(e) => crate::diag::log("web", &format!("[{label}] 整卷回读跳过框架：{e}")),
+    }
+    Ok(page)
+}
+
 pub fn page_click_option(
     app: &AppHandle,
     label: &str,
+    frame: &str,
     option_ref: &str,
 ) -> Result<(bool, String)> {
-    let raw = page_eval(app, label, &crate::site_detect::click_js(option_ref))?;
+    let raw = eval_routed(app, label, frame, &crate::site_detect::click_js(option_ref))?;
     let json: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| AppError::Platform(format!("点选项结果解析失败：{e}；原文：{raw}")))?;
     if !json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -436,10 +492,11 @@ pub fn page_click_option(
 pub fn page_set_fields(
     app: &AppHandle,
     label: &str,
+    frame: &str,
     block_ref: &str,
     text: &str,
 ) -> Result<usize> {
-    let raw = page_eval(app, label, &crate::site_detect::set_fields_js(block_ref, text))?;
+    let raw = eval_routed(app, label, frame, &crate::site_detect::set_fields_js(block_ref, text))?;
     let json: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| AppError::Platform(format!("填答结果解析失败：{e}；原文：{raw}")))?;
     if !json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -455,10 +512,11 @@ pub fn page_set_fields(
 pub fn page_set_prose(
     app: &AppHandle,
     label: &str,
+    frame: &str,
     block_ref: &str,
     text: &str,
 ) -> Result<String> {
-    let raw = page_eval(app, label, &crate::site_detect::set_prose_js(block_ref, text))?;
+    let raw = eval_routed(app, label, frame, &crate::site_detect::set_prose_js(block_ref, text))?;
     let json: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| AppError::Page(format!("正文写入结果解析失败：{e}；原文：{raw}")))?;
     if !json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -483,10 +541,11 @@ pub fn page_set_prose(
 pub fn page_set_code(
     app: &AppHandle,
     label: &str,
+    frame: &str,
     block_ref: &str,
     code: &str,
 ) -> Result<String> {
-    let raw = page_eval(app, label, &crate::site_detect::set_code_js(block_ref, code))?;
+    let raw = eval_routed(app, label, frame, &crate::site_detect::set_code_js(block_ref, code))?;
     let json: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|e| AppError::Page(format!("代码写入结果解析失败：{e}；原文：{raw}")))?;
     if !json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -625,6 +684,8 @@ fn upload_one(
 ) -> Result<()> {
     // 单片 base64 长度：200000 是 4 的整数倍，不会把 base64 的 4 字节组切开
     const CHUNK: usize = 200_000;
+    let up_t0 = Instant::now();
+    let mut chunks = 0usize;
     let meta = [(file.name.as_str(), file.mime.as_str())];
     page_eval(
         app,
@@ -642,6 +703,7 @@ fn upload_one(
             label,
             &crate::site_detect::upload_chunk_js(token, 0, &file.data[at..cut]),
         )?;
+        chunks += 1;
         at = cut;
     }
     page_eval(app, label, &crate::site_detect::upload_start_js(token))?;
@@ -705,11 +767,25 @@ fn upload_one(
             acc.names.extend(names);
             crate::diag::log(
                 "web",
-                &format!("[{label}] 附件上传：第 {}/{} 个落地（{}）", index + 1, total, file.name),
+                &format!(
+                    "[{label}] 附件上传：第 {}/{} 个落地（{}）{chunks}片 {}ms",
+                    index + 1,
+                    total,
+                    file.name,
+                    up_t0.elapsed().as_millis()
+                ),
             );
             return Ok(());
         }
         if Instant::now() >= deadline {
+            crate::diag::log(
+                "web",
+                &format!(
+                    "[{label}] 附件上传超时（{}）{chunks}片 {}ms",
+                    file.name,
+                    up_t0.elapsed().as_millis()
+                ),
+            );
             return Err(AppError::Page(format!(
                 "第 {}/{} 个附件（{}）上传超时（90 秒）：页面一直没出现附件卡片",
                 index + 1,

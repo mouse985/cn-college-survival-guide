@@ -6,6 +6,7 @@
 //! 转换器不需要区分输入来源。
 
 pub mod ast;
+pub mod colors;
 pub mod draw;
 pub mod font;
 pub mod layout;

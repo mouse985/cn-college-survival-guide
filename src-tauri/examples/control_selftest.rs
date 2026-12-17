@@ -10,14 +10,12 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use qingqian_lib::agent::{
-    AgentAnswer, Ask, BatchAnswer, BatchItem, Deliverable, Judge, QuestionKind,
-};
+use qingqian_lib::agent::{AgentAnswer, Ask, BatchAnswer, BatchItem, Deliverable, QuestionKind};
 use qingqian_lib::agent_next::progress::{AgentEvent, ProgressSink};
 use qingqian_lib::control::{
     backend::SolveBackend,
-    batch, emit::MemoryEmitter, gather::VecGather, ir, monitor, normalize, ratelimit, runner,
-    schedule, sink::memory::MemorySink, Result,
+    batch, emit::MemoryEmitter, gather::VecGather, ir, judge::FixedJudge, monitor, normalize,
+    ratelimit, runner, schedule, sink::memory::MemorySink, Result,
 };
 
 use ir::{OptionIR, QuestionIR, QuestionMeta, SourceRef};
@@ -55,14 +53,6 @@ fn ir(qid: &str, no: usize, kind: QuestionKind) -> QuestionIR {
 struct FakeBackend;
 
 impl SolveBackend for FakeBackend {
-    async fn judge(&self, _content: &serde_json::Value) -> Result<Judge> {
-        Ok(Judge {
-            deliverable: Deliverable::Text,
-            reason: "自检固定判为文字".to_string(),
-            needs_native: false,
-        })
-    }
-
     async fn answer_batch(&self, items: &[BatchItem]) -> Result<Vec<BatchAnswer>> {
         Ok(items
             .iter()
@@ -97,15 +87,18 @@ impl SolveBackend for FakeBackend {
         _task_dir: &std::path::Path,
         sink: &dyn ProgressSink,
         _cancel: Option<&AtomicBool>,
+        _supervisor: Option<&qingqian_lib::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<AgentAnswer> {
         // 模拟一次工具调用，验证工具级事件能到达主控观测口
         sink.on(AgentEvent::ToolCall {
             step: 1,
             name: "run_python".to_string(),
+            args: String::new(),
             ok: true,
             productive: true,
             elapsed_ms: 12,
             artifacts: 0,
+            detail: String::new(),
         });
         Ok(AgentAnswer {
             text: "主观题答案".to_string(),
@@ -334,7 +327,23 @@ async fn main() {
         task_base: std::env::temp_dir().join("qingqian-control-selftest"),
         cancel: Arc::new(AtomicBool::new(false)),
     };
-    let mut control = runner::ControlAgent::new(&backend, &mut gather, &sink, &emitter, config);
+    let judge = FixedJudge {
+        deliverable: Deliverable::Text,
+        reason: "自检固定判为文字".to_string(),
+        needs_native: false,
+    };
+    let supervisor = qingqian_lib::agent_next::supervisor::ControlSupervisor::silent();
+    let mut provision = qingqian_lib::control::provision::NoopProvisioner;
+    let mut control = runner::ControlAgent::new(
+        &backend,
+        judge,
+        &supervisor,
+        &provision,
+        &mut gather,
+        &sink,
+        &emitter,
+        config,
+    );
     let summary = control.run().await.unwrap();
     check(
         "主控全流程",

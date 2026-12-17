@@ -40,17 +40,18 @@ impl LiveAgent {
     pub fn new() -> Result<Self> {
         init_runtime();
         let cfg = load_config()?;
-        if cfg.api_key.trim().is_empty() {
+        if cfg.solver_worker.api_key.trim().is_empty() {
             return Err(AppError::Api(
                 "没有可用的模型配置：先在应用里配置模型，或设置 QINGQIAN_LIVE_KEY".into(),
             ));
         }
-        let model = cfg.model.clone();
-        let base_url = cfg.base_url.clone();
+        let model = cfg.solver_worker.model_id.clone();
+        let base_url = cfg.solver_worker.base_url.clone();
         let student = cfg.student.clone();
+        let tools = RealToolHost::new(cfg.tool_toggles.solver.clone());
         Ok(Self {
-            solver: RealSolver::new(&cfg)?,
-            tools: RealToolHost::new(),
+            solver: RealSolver::new(&cfg.solver_worker, cfg.thinking_scopes)?,
+            tools,
             student,
             model,
             base_url,
@@ -93,7 +94,7 @@ impl LiveAgent {
     }
 }
 
-/// 建本题工作区；目录名必须是 `q-<id>`，`run_python` 的护栏会校验
+/// 建本题工作区；目录名必须是 `q-<id>`（工具层产物都落在这里）
 pub fn prepare_case_dir(base: &Path, qid: &str) -> Result<PathBuf> {
     crate::tools::reset_question_dir(base, qid)
 }
@@ -101,27 +102,40 @@ pub fn prepare_case_dir(base: &Path, qid: &str) -> Result<PathBuf> {
 fn load_config() -> Result<AiConfig> {
     if let Ok(key) = std::env::var("QINGQIAN_LIVE_KEY") {
         if !key.trim().is_empty() {
-            return Ok(AiConfig {
+            let model = crate::ai_store::ResolvedModel {
+                provider: "custom".into(),
                 api_key: key,
                 base_url: env_or("QINGQIAN_LIVE_BASE_URL", DEFAULT_BASE_URL),
-                model: env_or("QINGQIAN_LIVE_MODEL", DEFAULT_MODEL),
+                model_id: env_or("QINGQIAN_LIVE_MODEL", DEFAULT_MODEL),
+                caps: crate::ai_store::ModelCaps {
+                    text: true,
+                    image: true,
+                    ..Default::default()
+                },
+                context_window: 1_000_000,
+            };
+            return Ok(AiConfig {
+                solver_control: model.clone(),
+                solver_worker: model,
                 thinking_scopes: crate::ai_store::ThinkingScopes::default(),
                 student: StudentProfile::default(),
+                tool_toggles: crate::ai_store::ToolToggles::default(),
             });
         }
     }
-    let dir = std::env::var("APPDATA")
+    let data = std::env::var("APPDATA")
         .map(|base| PathBuf::from(base).join("com.qingqian.app"))
         .map_err(|_| {
             AppError::Api("读不到 APPDATA：请设置 QINGQIAN_LIVE_KEY 后再跑主考".into())
         })?;
-    if !dir.is_dir() {
-        return Err(AppError::Api(format!(
-            "桌面端配置目录不存在（{}）：请先配置模型，或设置 QINGQIAN_LIVE_KEY",
-            dir.display()
-        )));
-    }
-    AiStore::new(&dir).load()
+    let dir = crate::ai_store::newest_account_models(&data, crate::models::AgentKind::Answer)
+        .ok_or_else(|| {
+            AppError::Api(format!(
+                "桌面端还没有任何账号的模型配置（{}）：请先配置模型，或设置 QINGQIAN_LIVE_KEY",
+                data.display()
+            ))
+        })?;
+    AiStore::at(&dir).load()
 }
 
 fn env_or(name: &str, fallback: &str) -> String {

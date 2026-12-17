@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { permissionRequest, permissionSnapshot, type PermissionKind } from "../api";
+import { getItem, setItem } from "../qqstore";
 
 /** 这套权限只存在于 Android；桌面端没有「显示在其他应用上层」「自启动」这类概念 */
 const IS_ANDROID = navigator.userAgent.includes("Android");
@@ -83,7 +84,7 @@ export default function PermissionGate() {
       try {
         const snap = await permissionSnapshot();
         if (!alive) return;
-        const firstRun = initial && !window.localStorage.getItem(GUIDED_KEY);
+        const firstRun = initial && !getItem(GUIDED_KEY);
         const need = ORDER.filter((kind) => {
           if (handled.current.has(kind)) return false;
           const state = snap[kind];
@@ -92,7 +93,7 @@ export default function PermissionGate() {
           return state === "unknown" && firstRun;
         });
         if (need.length === 0) return;
-        if (firstRun) window.localStorage.setItem(GUIDED_KEY, "1");
+        if (firstRun) setItem(GUIDED_KEY, "1");
         setQueue((prev) => [...prev, ...need.filter((kind) => !prev.includes(kind))]);
       } catch (e) {
         if (alive) setError(String(e));

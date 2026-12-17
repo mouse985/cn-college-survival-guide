@@ -314,7 +314,7 @@ fn manifest_has_full_trust(path: &std::path::Path) -> bool {
 }
 
 #[cfg(windows)]
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     use std::ffi::c_void;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{

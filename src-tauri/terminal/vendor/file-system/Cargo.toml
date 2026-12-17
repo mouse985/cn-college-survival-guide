@@ -1,0 +1,38 @@
+# [qingqian] vendored from codex-rs/file-system + exec-server 的本地实现（local/local_read/no_follow/regular_file）
+[package]
+edition = "2024"
+name = "codex-file-system"
+version = "0.1.0"
+
+[dependencies]
+bytes = "1"
+codex-protocol = { path = "../protocol" }
+codex-utils-absolute-path = { path = "../absolute-path" }
+codex-utils-path = { path = "../path-utils" }
+codex-utils-path-uri = { path = "../path-uri" }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "sync"] }
+tokio-util = { version = "0.7.18", features = ["io", "rt"] }
+tracing = { version = "0.1.44", features = ["log"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
+tempfile = "3"
+
+[lib]
+doctest = false

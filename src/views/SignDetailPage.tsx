@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { addBaseTiles } from "../mapTiles";
+import { getItem, removeItem, setItem } from "../qqstore";
 import type { DirectSignOutcome, GestureActivity, LocationActivity, ManualPoint } from "../types";
 import {
   isAndroidClient,
@@ -79,11 +80,11 @@ export default function SignDetailPage({ uid, courseName, activity, onBack }: Pr
   const [mockPoint, setMockPoint] = useState<{ lat: number; lng: number } | null>(null);
   const [manual, setManual] = useState<ManualPoint | null>(() => {
     try {
-      const raw = localStorage.getItem(MANUAL_KEY);
+      const raw = getItem(MANUAL_KEY);
       return raw === null ? null : (JSON.parse(raw) as ManualPoint);
     } catch {
       // 存储里是脏数据（手改 / 版本变更），当作未选点处理
-      localStorage.removeItem(MANUAL_KEY);
+      removeItem(MANUAL_KEY);
       return null;
     }
   });
@@ -261,7 +262,7 @@ export default function SignDetailPage({ uid, courseName, activity, onBack }: Pr
     pendingStart.current = false;
     setShowMap(false);
     setManual(point);
-    localStorage.setItem(MANUAL_KEY, JSON.stringify(point));
+    setItem(MANUAL_KEY, JSON.stringify(point));
     if (!mocking && !autoStart) return;
     try {
       await startManualLocationSync(point.lat, point.lng);
@@ -322,7 +323,7 @@ export default function SignDetailPage({ uid, courseName, activity, onBack }: Pr
   /** 清除手动选点：回落教师位置（注入中则切换，无教师位置则停止注入） */
   const clearManual = async () => {
     setManual(null);
-    localStorage.removeItem(MANUAL_KEY);
+    removeItem(MANUAL_KEY);
     if (!mocking) return;
     try {
       if (location !== null && teacherPointValid) {

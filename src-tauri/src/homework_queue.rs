@@ -119,6 +119,9 @@ async fn advance(
         state.updated_at = now_unix();
     }
 
+    // 主控自持审题 + 主控备齐附件（博思客观作业没有文件附件，供给为空）
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let supervisor = crate::agent_next::supervisor::ControlSupervisor::new(agent.solver());
     let context = HomeworkContext {
         agent,
         client,
@@ -135,7 +138,17 @@ async fn advance(
         task_base: artifact_dir.to_path_buf(),
         cancel,
     };
-    let mut control = ControlAgent::new(&backend, &mut source, &sink, &emitter, config);
+    let mut provision = crate::control::provision::NoopProvisioner;
+    let mut control = ControlAgent::new(
+        &backend,
+        judge,
+        &supervisor,
+        &provision,
+        &mut source,
+        &sink,
+        &emitter,
+        config,
+    );
     control.run().await?;
 
     // 停止位在提交前再确认一次：用户点停止后绝不交半份卷子

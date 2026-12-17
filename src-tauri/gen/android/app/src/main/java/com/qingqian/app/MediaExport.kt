@@ -22,7 +22,7 @@ object MediaExport {
 
     /**
      * @param body 工具回执 JSON（`{ok, content, error}`）；只有带 `file` 字段才导出，
-     *             `run_python` 这类不产文件的工具天然跳过
+     *             docx 这类产文件的工具才需要；无产物回执天然跳过
      * @return 成功时返回相对路径（`青签/xxx.docx`），跳过或失败返回 null
      */
     fun export(context: Context, body: String): String? {

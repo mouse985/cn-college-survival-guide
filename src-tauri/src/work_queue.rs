@@ -241,7 +241,9 @@ async fn answer_one(
         crate::diag::log("work", &format!("写作业页原文失败: {e}"));
     }
 
-    if let Some(first) = work::parse_question_page(&html)? {
+    if let Some(mut first) = work::parse_question_page(&html)? {
+        // 场景事实：课程名，注入审题/做题题面/指挥官（中性事实，不作推断依据）
+        first.question.course = Some(format!("课程：{}", lock(slot).course_name));
         return answer_single_pages(
             client,
             agent,
@@ -257,12 +259,18 @@ async fn answer_one(
     }
 
     // 整卷模板（章节测验那种一个 form 交全部）
-    let parsed = work::parse_work(&html)?;
+    let mut parsed = work::parse_work(&html)?;
     if parsed.questions.is_empty() {
         return Err(AppError::Api(format!(
             "作业 {work_id} 的页面里没有解析到题目"
         )));
     }
+    // 场景事实：课程名，注入审题/做题题面/指挥官（中性事实，不作推断依据）
+    let scene = format!("课程：{}", lock(slot).course_name);
+    parsed
+        .questions
+        .iter_mut()
+        .for_each(|q| q.course = Some(scene.clone()));
     {
         let mut state = lock(slot);
         state.items[index].questions = parsed.questions.len();
@@ -272,6 +280,11 @@ async fn answer_one(
         final_url,
         user_id: String::new(),
     };
+    // 主控自持审题 + 主控备齐附件：判断与材料供给都不再经过做题智能体
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let supervisor = crate::agent_next::supervisor::ControlSupervisor::new(agent.solver());
+    let mut provision =
+        crate::control::provision::ChaoxingProvisioner::new(client, &parsed.questions);
     let context = WorkContext {
         agent,
         client,
@@ -288,7 +301,8 @@ async fn answer_one(
         task_base: artifact_dir.to_path_buf(),
         cancel,
     };
-    let mut control = ControlAgent::new(&backend, &mut source, &sink, &emitter, config);
+    let mut control =
+        ControlAgent::new(&backend, judge, &supervisor, &provision, &mut source, &sink, &emitter, config);
     control.run().await?;
 
     // 停止位在提交前再确认：用户点了停止就绝不交半份卷子
@@ -333,11 +347,29 @@ async fn answer_body(client: &ChaoxingClient, answer: crate::agent::AgentAnswer)
             crate::agent::ArtifactKind::Png if has_docx => {}
             crate::agent::ArtifactKind::Png => {
                 // 图片与文件走同一条云盘上传（作答页的 upload-ans 接口会返回 no permission）
-                let file = work::upload_answer_file(client, &artifact.path).await?;
+                let file = match work::upload_answer_file(client, &artifact.path).await {
+                    Ok(file) => file,
+                    Err(e) => {
+                        crate::diag::log(
+                            "work",
+                            &format!("答案图片上传失败（{}）：{e}", artifact.path.display()),
+                        );
+                        return Err(e);
+                    }
+                };
                 images.push(work::image_url(&file.object_id, &file.file_type));
             }
             crate::agent::ArtifactKind::Docx => {
-                let file = work::upload_answer_file(client, &artifact.path).await?;
+                let file = match work::upload_answer_file(client, &artifact.path).await {
+                    Ok(file) => file,
+                    Err(e) => {
+                        crate::diag::log(
+                            "work",
+                            &format!("答案文档上传失败（{}）：{e}", artifact.path.display()),
+                        );
+                        return Err(e);
+                    }
+                };
                 blocks.push(work::attachment_iframe(&file));
             }
             // 学习通作业没有「源码附件」通道：`Project` 交付形态只给博思主观作业用，
@@ -402,6 +434,31 @@ async fn answer_single_pages(
     // 跳过的题数：大于 0 时最后一题的交卷动作要等用户确认
     let mut skipped = 0usize;
 
+    // 主控驱动的逐题流水线：判断、作答、归一化、复核都走 ControlAgent，
+    // 本函数只负责翻页、暂存与最后一题交卷。
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let supervisor = crate::agent_next::supervisor::ControlSupervisor::new(agent.solver());
+    let mut backend = crate::control::adapters::work_backend::WorkBackend::new(agent, client, &[]);
+    let mut provision = crate::control::provision::ChaoxingProvisioner::new(client, &[]);
+    let mut gather = crate::control::gather::VecGather::new(Vec::new());
+    let sink = crate::control::sink::memory::MemorySink::new();
+    let emitter = crate::control::monitor::NoopEmitter;
+    let config = ControlConfig {
+        entry: "work-pages".to_string(),
+        task_base: artifact_dir.to_path_buf(),
+        cancel: lock(slot).stop.clone(),
+    };
+    let mut control = ControlAgent::new(
+        &backend,
+        judge,
+        &supervisor,
+        &provision,
+        &mut gather,
+        &sink,
+        &emitter,
+        config,
+    );
+
     for i in 0..total {
         // 停止位放在「回答之前」：已经暂存的题保留，当前题不写进去
         if lock(slot).should_stop() {
@@ -410,9 +467,23 @@ async fn answer_single_pages(
 
         // 产物落成交付形态：图片上传后内嵌，Word 走附件通道
         // 跳过的题交空字符串，提交拦截在整单收口处统一判断
-        let value = match answer_queue::ask(agent, client, &page.question, artifact_dir).await {
-            Ok(answer_queue::AskOutcome::Answered(answer)) => answer_body(client, answer).await?,
-            Ok(answer_queue::AskOutcome::Skipped { reason }) => {
+        backend.add_question(&page.question);
+        provision.add_question(&page.question);
+        let value = match control.solve_driven(&page.question).await {
+            Ok(crate::control::runner::DrivenVerdict::Answered(answer)) => {
+                match answer_body(client, answer).await {
+                    Ok(body) => body,
+                    Err(e) => {
+                        skipped += 1;
+                        crate::diag::log(
+                            "work",
+                            &format!("题目 {} 答案附件上传失败，已跳过：{e}", page.question.qid),
+                        );
+                        String::new()
+                    }
+                }
+            }
+            Ok(crate::control::runner::DrivenVerdict::Skipped { reason }) => {
                 skipped += 1;
                 crate::diag::log(
                     "work",
@@ -436,14 +507,23 @@ async fn answer_single_pages(
         // 有跳过题时把它停在这里，等用户点悬浮窗的提交按钮。
         if last && skipped > 0 {
             lock(slot).skipped += skipped;
-            crate::study_overlay::activity("warn", "有题目未完成，等待手动提交");
+            crate::study_overlay::activity("warn", "有题目未完成，已保留暂存，请在网页手动提交");
             if !crate::study_overlay::wait_manual_submit(|| lock(slot).should_stop()).await {
                 lock(slot).skipped = lock(slot).skipped.saturating_sub(skipped);
                 return Ok(());
             }
             lock(slot).skipped = lock(slot).skipped.saturating_sub(skipped);
         }
-        let receipt = work::submit_question(client, &page, &value, &page_url, last).await?;
+        let receipt = match work::submit_question(client, &page, &value, &page_url, last).await {
+            Ok(receipt) => receipt,
+            Err(e) => {
+                crate::diag::log(
+                    "work",
+                    &format!("题目 {} 提交失败（last={last}）：{e}", page.question.qid),
+                );
+                return Err(e);
+            }
+        };
         {
             let mut state = lock(slot);
             state.items[index].answered = i + 1;

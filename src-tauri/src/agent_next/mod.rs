@@ -19,7 +19,6 @@
 //!
 //! M8（沙箱与运行时）通过 [`prompt`] 的环境约束与 [`engine`] 的产物目录检查落地。
 
-pub mod context;
 pub mod engine;
 /// 真实模型 / 真实运行时联调（桌面评测用）
 ///
@@ -29,8 +28,10 @@ pub mod engine;
 pub mod live;
 pub mod prompt;
 pub mod progress;
+pub mod receipt;
 pub mod report;
 pub mod solver;
+pub mod supervisor;
 pub mod tooling;
 pub mod trajectory;
 pub mod verify;
@@ -43,8 +44,6 @@ pub use engine::{budget, deadline, run};
 /// 评测入口需要构造回放档位与空学生信息，这里重新导出，避免把私有模块暴露出去
 pub use crate::ai_store::ThinkingLevel;
 pub use crate::models::StudentProfile;
-/// 提示词装配的平台开关；评测入口的 M1 快照也要用
-pub use crate::runtime::Platform;
 
 /// 模型输出的统一清洗：思考块 → 伪协议标记 → 答案围栏
 ///
@@ -57,6 +56,58 @@ pub(crate) fn sanitize(text: &str) -> String {
     }
     let cleaned = strip_protocol_markup(&cleaned);
     unwrap_answer_fence(&cleaned).trim().to_string()
+}
+
+/// 纯文本形态的收口清洗：在 [`sanitize`] 之上再剥掉 Markdown 结构符号
+///
+/// 简答/论述这类 `Deliverable::Text` 的答案要贴进答题框，AI 检测对
+/// `**加粗**`、行首 `- 列表`、`### 标题` 这类排版符号极其敏感——
+/// 真人学生答题不会带这些。只剥符号不改内容；代码交付形态
+/// （Source/CodeRun）走 [`sanitize`]，行首 `#` 是注释，绝不能碰。
+pub(crate) fn sanitize_plain(text: &str) -> String {
+    let cleaned = sanitize(text);
+    strip_markdown_structure(&cleaned)
+}
+
+/// 剥掉 Markdown 结构符号：行内加粗/行内代码、行首标题与无序列表符
+pub(crate) fn strip_markdown_structure(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        // 行首标题：# / ## / ### …（后面必须跟空白才算标题）
+        let mut rest = trimmed;
+        while let Some(stripped) = rest.strip_prefix('#') {
+            rest = stripped;
+        }
+        if rest.len() != trimmed.len() && rest.starts_with(' ') {
+            rest = rest.trim_start();
+        } else {
+            rest = trimmed;
+        }
+        // 行首无序列表符：- / * / + 后跟空白
+        let rest = if matches!(rest.chars().next(), Some('-') | Some('*') | Some('+'))
+            && rest[1..].starts_with(' ')
+        {
+            rest[1..].trim_start()
+        } else {
+            rest
+        };
+        // 行内 **加粗** 与 `行内代码`：只删成对符号，不动内容
+        let line_out = strip_inline_marks(rest);
+        out.push_str(&line_out);
+        out.push('\n');
+    }
+    // lines() 会在结尾多补一个换行，还原成原文的行数
+    let out = out.trim_end_matches('\n').to_string();
+    out
+}
+
+/// 删成对的行内标记符号
+///
+/// `**`/`__` 是成对加粗记号，直接删符号留内容；反引号是行内代码记号，
+/// 同理。单个 `*`（乘号）不受影响——只删连续双星。
+fn strip_inline_marks(text: &str) -> String {
+    text.replace("**", "").replace("__", "").replace('`', "")
 }
 
 /// 剔掉模型输出里的工具调用协议标记（DSML）

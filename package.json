@@ -1,7 +1,7 @@
 {
   "name": "qingqian",
   "private": true,
-  "version": "1.0.9",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,8 +12,11 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
     "katex": "^0.19.1",
     "leaflet": "^1.9.4",
+    "monaco-editor": "^0.58.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",

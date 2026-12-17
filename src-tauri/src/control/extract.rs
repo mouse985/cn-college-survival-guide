@@ -77,16 +77,26 @@ impl Extractor for LlmExtractor<'_> {
             "标题：{}\n网址：{}\n正文：\n{}",
             snapshot.title, snapshot.url, snapshot.text
         );
+        // 流式：整卷抽取是主控侧最长的短调用，逐字进悬浮窗并标记「主控」来源
+        let mut on_delta = |kind: crate::api::deepseek::StreamKind, text: &str| {
+            let slot = match kind {
+                crate::api::deepseek::StreamKind::Content => "model",
+                crate::api::deepseek::StreamKind::Reasoning => "think",
+            };
+            crate::study_overlay::activity_stream_src("ctrl", slot, text);
+        };
         let raw = self
             .solver
-            .complete_short(
+            .complete_short_stream(
                 EXTRACT_SYSTEM,
                 &user,
                 extract_max_tokens(snapshot.text.chars().count()),
                 // 整页抽取属于「取题」，不是作答：思考会挤占 JSON 输出预算
                 crate::ai_store::ThinkingLevel::Off,
+                &mut on_delta,
             )
             .await?;
+        crate::study_overlay::activity_stream_end("model", "");
         build_report(&raw, snapshot)
     }
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { getItem, setItem } from "../qqstore";
 import type {
   AccountInfo,
   RenCaiYaStudyCourse,
@@ -38,7 +39,7 @@ function itemStatusText(status: string): string {
 const SPEED_KEY = "qingqian.rencaiya-study-speed";
 
 function loadSpeed(): number {
-  const raw = Number(window.localStorage.getItem(SPEED_KEY));
+  const raw = Number(getItem(SPEED_KEY));
   return raw === 1.5 || raw === 2 ? raw : 1;
 }
 
@@ -246,7 +247,7 @@ export default function RenCaiYaStudy({ account }: Props) {
   const pickSpeed = (next: number) => {
     if (queueRunning) return;
     setSpeed(next);
-    window.localStorage.setItem(SPEED_KEY, String(next));
+    setItem(SPEED_KEY, String(next));
   };
 
   /** 返回课程列表；换账号请再返回账号卡片页选另一张卡片 */

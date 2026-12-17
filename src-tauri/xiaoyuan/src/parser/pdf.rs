@@ -3,13 +3,16 @@
 //! 行位只来自文本层（MuPDF structured text 的字符 quad 与基线），不看横线、
 //! 表格框或网格——转换器的「手写/保留」判定和落笔坐标都基于它。
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use mupdf::text_page::TextBlockType;
 use mupdf::{Colorspace, Document, Matrix, TextPageFlags};
 use image::RgbImage;
 
-use crate::model::{CharBox, ParsedDoc, ParsedPage, RectPt, TextLine, DPI, INK_BLACK, SCALE};
+use crate::model::{
+    to_pen_ink, CharBox, ParsedDoc, ParsedPage, RectPt, TextLine, DPI, INK_BLACK, SCALE,
+};
 use crate::{Error, Result};
 
 fn pdf_error(error: mupdf::Error) -> Error {
@@ -122,8 +125,6 @@ fn extract_lines(text_page: &mupdf::TextPage, raster: &RgbImage) -> Vec<TextLine
             }
 
             let mut char_boxes = Vec::with_capacity(visible.len());
-            let mut ink = INK_BLACK;
-            let mut ink_ready = false;
             for index in &visible {
                 let (ch, size, quad, baseline) = &chars[*index];
                 let qx0 = quad.ul.x.min(quad.ur.x).min(quad.ll.x).min(quad.lr.x);
@@ -131,19 +132,15 @@ fn extract_lines(text_page: &mupdf::TextPage, raster: &RgbImage) -> Vec<TextLine
                 let qx1 = quad.ul.x.max(quad.ur.x).max(quad.ll.x).max(quad.lr.x);
                 let qy1 = quad.ul.y.max(quad.ur.y).max(quad.ll.y).max(quad.lr.y);
                 let box_quad = RectPt { x0: qx0, y0: qy0, x1: qx1, y1: qy1 };
-                let color = ink_color(raster, box_quad);
-                if !ink_ready && color != INK_BLACK {
-                    ink = color;
-                    ink_ready = true;
-                }
                 char_boxes.push(CharBox {
                     ch: *ch,
                     quad: box_quad,
                     size: *size,
                     baseline: *baseline,
-                    color,
+                    color: ink_color(raster, box_quad),
                 });
             }
+            let ink = line_ink(&char_boxes);
 
             let bounds = line.bounds();
             lines.push(TextLine {
@@ -158,8 +155,7 @@ fn extract_lines(text_page: &mupdf::TextPage, raster: &RgbImage) -> Vec<TextLine
                 chars: char_boxes,
                 irregular: false,
                 color: ink,
-            });
-        }
+            });        }
     }
     lines
 }
@@ -168,8 +164,8 @@ fn extract_lines(text_page: &mupdf::TextPage, raster: &RgbImage) -> Vec<TextLine
 ///
 /// 文本层本身不带颜色（MuPDF 的字符结构只有几何），所以从同一位置的栅格采样：
 /// 取字框内最暗的一小撮像素求均值。抗锯齿边缘会混进纸色，只取最暗的 1/10
-/// 可以把混色压到最低；框里没有墨迹（空白、纯高亮底）或整页是深色底稿时，
-/// 返回 [`INK_BLACK`]，不猜颜色。
+/// 可以把混色压到最低。采样结果最后过 [`to_pen_ink`] 规范化——采样只能可靠
+/// 回答「色相」，明度/饱和度被纸色稀释，交给钢笔规范兜住。
 fn ink_color(raster: &RgbImage, quad: RectPt) -> [u8; 3] {
     let x0 = ((quad.x0 as f64 * SCALE).round().max(0.0) as u32).min(raster.width());
     let y0 = ((quad.y0 as f64 * SCALE).round().max(0.0) as u32).min(raster.height());
@@ -205,7 +201,7 @@ fn ink_color(raster: &RgbImage, quad: RectPt) -> [u8; 3] {
         sum[2] += pixel[2] as u32;
     }
     let count = take as u32;
-    let color = [
+    let sampled = [
         (sum[0] / count) as u8,
         (sum[1] / count) as u8,
         (sum[2] / count) as u8,
@@ -213,16 +209,28 @@ fn ink_color(raster: &RgbImage, quad: RectPt) -> [u8; 3] {
 
     // 最暗的像素和最亮的像素几乎一样亮 = 框里没有墨，宁可黑色也不画彩色空白
     let paper = pixels[pixels.len() - 1].0;
-    if paper.saturating_sub(pixel_luminance(color)) < 10 {
+    if paper.saturating_sub(pixel_luminance(sampled)) < 10 {
         return INK_BLACK;
     }
-    // 三通道几乎相等且很暗 = 黑字被抗锯齿提亮，归回纯黑，避免整篇字发灰
-    let max = *color.iter().max().unwrap_or(&0);
-    let min = *color.iter().min().unwrap_or(&0);
-    if max - min < 12 && max < 90 {
-        return INK_BLACK;
+    to_pen_ink(sampled)
+}
+
+/// 一行的墨色：取各行字规范化后颜色的众数（量化到 16 级再计数，
+/// 避免采样的微小波动把同一支笔拆成多种颜色）。
+fn line_ink(chars: &[CharBox]) -> [u8; 3] {
+    let mut buckets: HashMap<[u8; 3], usize> = HashMap::new();
+    let mut fallback = INK_BLACK;
+    let mut best = 0usize;
+    for ch in chars {
+        let key = [ch.color[0] & !0x0F, ch.color[1] & !0x0F, ch.color[2] & !0x0F];
+        let count = buckets.entry(key).or_insert(0);
+        *count += 1;
+        if *count > best {
+            best = *count;
+            fallback = ch.color;
+        }
     }
-    color
+    fallback
 }
 
 fn pixel_luminance(pixel: [u8; 3]) -> u32 {

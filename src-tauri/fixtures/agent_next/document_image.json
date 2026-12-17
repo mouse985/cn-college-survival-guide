@@ -11,10 +11,9 @@
       "content": "",
       "tool_calls": [
         {
-          "name": "run_python",
+          "name": "run_command",
           "arguments": {
-            "file_name": "main.py",
-            "code": "import pandas as pd\nprint('revenue total 890')"
+            "command": "python main.py"
           }
         }
       ]
@@ -43,14 +42,8 @@
   ],
   "tool_results": [
     {
-      "content": "{\"ok\":true,\"stdout\":\"revenue total 890\\n\",\"figures\":[\"fig-1.png\"]}",
-      "artifacts": [
-        {
-          "kind": "png",
-          "name": "fig-1.png",
-          "provisional": true
-        }
-      ]
+      "content": "{\"ok\":true,\"exit_code\":0,\"timed_out\":false,\"truncated\":false,\"stdout\":\"revenue total 890\\n\",\"elapsed_ms\":200}",
+      "artifacts": []
     },
     {
       "content": "{\"ok\":true,\"path\":\"report.docx\"}",

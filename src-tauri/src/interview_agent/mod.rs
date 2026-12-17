@@ -17,16 +17,16 @@ use tauri::{AppHandle, Emitter};
 
 use capture::{AudioDirection, AudioDeviceInfo, AudioSource, Segmenter, StreamRuntime};
 use config::AgentKind;
-use context::Role;
 use coordinator::Answered;
+use crate::context_adapters::interview::Role;
 
 pub mod answerer;
 pub mod capture;
 pub mod config;
-pub mod context;
 pub mod coordinator;
 pub mod openai_client;
 pub mod screen;
+pub mod tools;
 
 use crate::error::{AppError, Result};
 
@@ -189,7 +189,8 @@ pub async fn ia_start(app: AppHandle, request: IaStartRequest) -> Result<()> {
     // 配置必须先齐：主控要听音频、面试者要作答，缺一不可
     let coordinator_cfg = config::load_agent_config(&app, AgentKind::Coordinator)?;
     let answerer_cfg = config::load_agent_config(&app, AgentKind::Answerer)?;
-    start_session(app, coordinator_cfg, answerer_cfg, request).await
+    let tools = tools::ToolSetup::load()?;
+    start_session(app, coordinator_cfg, answerer_cfg, request, tools).await
 }
 
 #[tauri::command]
@@ -257,6 +258,7 @@ async fn start_session(
     coordinator_cfg: config::AgentModelConfig,
     answerer_cfg: config::AgentModelConfig,
     request: IaStartRequest,
+    tools: tools::ToolSetup,
 ) -> Result<()> {
     use capture::ChannelBuffer;
 
@@ -363,10 +365,10 @@ async fn start_session(
     let coordinator_app = app.clone();
     let coordinator_status = status.clone();
     let coordinator_stop = stop.clone();
-    let co_model = coordinator_cfg.model.clone();
-    let an_model = answerer_cfg.model.clone();
+    let co_model = coordinator_cfg.model_id.clone();
+    let an_model = answerer_cfg.model_id.clone();
     let task = tauri::async_runtime::spawn(async move {
-        crate::diag::log("interview", "[主控] 任务已启动，开始消费环回通道");
+        crate::diag::log("interview", "任务已启动，开始消费环回通道");
         run_coordinator(
             coordinator_app,
             coordinator_cfg,
@@ -375,10 +377,11 @@ async fn start_session(
             mic_rx,
             coordinator_status,
             coordinator_stop,
+            tools,
         )
         .await;
         // panic 时这行不会出现：配合「任务已启动」可以区分没跑起来 vs 跑起来后死
-        crate::diag::log("interview", "[主控] 任务已退出");
+        crate::diag::log("interview", "任务已退出");
         RUNNING.store(false, Ordering::SeqCst);
     });
 
@@ -407,6 +410,7 @@ async fn start_session(
     _coordinator_cfg: config::AgentModelConfig,
     _answerer_cfg: config::AgentModelConfig,
     _request: IaStartRequest,
+    _tools: tools::ToolSetup,
 ) -> Result<()> {
     Err(AppError::Platform("面试助手仅支持 Windows".into()))
 }
@@ -419,6 +423,7 @@ async fn run_coordinator(
     mut mic_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
     status: Arc<SessionStatus>,
     stop: Arc<AtomicBool>,
+    tools: tools::ToolSetup,
 ) {
     // 麦克风通道：V1 只保电平与缓冲，包直接丢（接收方是未来的声纹/答题扩展点）。
     // 与主控任务同一个 runtime（tauri async_runtime），避免跨 runtime 上下文的坑。
@@ -477,6 +482,8 @@ async fn run_coordinator(
             &pcm,
             &provider,
             &status,
+            &app,
+            &tools,
             &mut on_partial,
         )
         .await
@@ -501,7 +508,7 @@ async fn run_coordinator(
             }
             Err(e) => {
                 failures += 1;
-                crate::diag::log("interview", &format!("[主控] 本段处理失败：{e}"));
+                crate::diag::log("interview", &format!("本段处理失败：{e}"));
                 set_error(format!("主控/面试者调用失败：{e}"));
                 if failures >= 3 {
                     crate::diag::log("interview", "连续 3 段处理失败，停止会话");
@@ -520,7 +527,7 @@ fn push_answer(answered: Answered) -> AnswerFlow {
         question: answered.summary,
         answer: answered.answer,
     };
-    context::push_new(Role::Candidate, "answer", flow.answer.clone());
+    crate::context_adapters::interview::push_new(Role::Candidate, "answer", flow.answer.clone());
     let mut list = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
     list.push_back(flow.clone());
     while list.len() > ANSWERS_MAX {

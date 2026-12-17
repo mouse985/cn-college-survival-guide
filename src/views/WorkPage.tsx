@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Course, WorkCard, WorkQueueSnapshot } from "../types";
 import { getWorkQueue, scanCourseWorks, startWorkQueue, stopWorkQueue } from "../api";
+import { confirmDialog } from "../dialog";
 import { pushBackHandler } from "../backNav";
 
 interface Props {
@@ -95,7 +96,12 @@ export default function WorkPage({ uid, course, onBack }: Props) {
    */
   const submit = async (card: WorkCard) => {
     if (submitting !== null) return;
-    if (!confirm(`将对「${card.title}」执行 AI 作答并提交，提交后不可撤销。继续？`)) return;
+    const ok = await confirmDialog({
+      title: "AI 作答提交",
+      message: `将对「${card.title}」执行 AI 作答并提交，提交后不可撤销。`,
+      confirmText: "继续",
+    });
+    if (!ok) return;
     setSubmitting(card.work_id);
     setError(null);
     try {

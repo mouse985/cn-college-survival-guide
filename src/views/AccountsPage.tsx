@@ -9,6 +9,7 @@ import {
   logoutRenCaiYaAccount,
   webLogin,
 } from "../api";
+import { confirmDialog } from "../dialog";
 import AccountTile from "../components/AccountTile";
 
 interface Props {
@@ -114,7 +115,13 @@ export default function AccountsPage({ platform, onBack, onOpen, onAccounts }: P
   };
 
   const remove = async (uid: string) => {
-    if (!confirm("删除这个账号及其在本机保存的登录信息？")) return;
+    const ok = await confirmDialog({
+      title: "删除账号",
+      message: "删除这个账号及其在本机保存的登录信息？",
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       if (platform === "chaoxing") {
         await logoutAccount(uid);

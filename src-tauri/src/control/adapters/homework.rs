@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use crate::agent::{AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem, Judge};
+use crate::agent::{AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem};
 use crate::agent_next::progress::ProgressSink;
 use crate::api::rencaiya::{homework_prompt, map_homework_answer, RenCaiYaClient};
 use crate::error::{AppError, Result};
@@ -116,10 +116,6 @@ impl<'a, 'c> HomeworkBackend<'a, 'c> {
 }
 
 impl SolveBackend for HomeworkBackend<'_, '_> {
-    async fn judge(&self, content: &Value) -> Result<Judge> {
-        self.ctx.agent.judge(content).await
-    }
-
     async fn answer_batch(&self, items: &[BatchItem]) -> Result<Vec<BatchAnswer>> {
         self.ctx.agent.answer_batch(items).await
     }
@@ -140,10 +136,11 @@ impl SolveBackend for HomeworkBackend<'_, '_> {
         task_dir: &std::path::Path,
         sink: &dyn ProgressSink,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        supervisor: Option<&crate::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<AgentAnswer> {
         self.ctx
             .agent
-            .answer_instrumented(ask, task_dir, sink, cancel)
+            .answer_instrumented(ask, task_dir, sink, cancel, supervisor)
             .await
     }
 

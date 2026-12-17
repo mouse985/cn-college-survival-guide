@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { getItem, setItem } from "./qqstore";
 
 /**
  * 悬浮窗外观：背景与文字两套颜色 + 各自不透明度。
@@ -17,8 +18,7 @@ export interface OverlayStyle {
   textAlpha: number;
 }
 
-/** 两个窗口同 origin，localStorage 是共享的：控制台写、悬浮窗读 */
-export const OVERLAY_STYLE_KEY = "qingqian.interview.overlay-style";
+/** 两个窗口同 origin，localStorage 是共享的：控制台写、悬浮窗读 */export const OVERLAY_STYLE_KEY = "qingqian.interview.overlay-style";
 
 /** 控制台改完立刻广播，运行中的悬浮窗收到即应用，不必重开会话 */
 export const OVERLAY_STYLE_EVENT = "interview://overlay-style";
@@ -38,7 +38,7 @@ const clampPct = (value: number): number => Math.min(100, Math.max(0, value));
 /** 读出已保存的外观；字段缺失或越界时逐项回落，不让一条坏数据毁掉整块界面 */
 export function loadOverlayStyle(): OverlayStyle {
   try {
-    const raw = localStorage.getItem(OVERLAY_STYLE_KEY);
+    const raw = getItem(OVERLAY_STYLE_KEY);
     if (raw === null) return DEFAULT_OVERLAY_STYLE;
     const parsed = JSON.parse(raw) as Partial<OverlayStyle>;
     return {
@@ -53,7 +53,7 @@ export function loadOverlayStyle(): OverlayStyle {
 }
 
 export function saveOverlayStyle(style: OverlayStyle): void {
-  localStorage.setItem(OVERLAY_STYLE_KEY, JSON.stringify(style));
+  setItem(OVERLAY_STYLE_KEY, JSON.stringify(style));
 }
 
 /** #rrggbb → "r, g, b"；非法值回落到默认背景色，避免 rgba() 失效导致面板变透明 */

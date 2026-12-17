@@ -682,11 +682,19 @@ fn draw_line(
     };
     let baseline = line.bbox.y1 as f64 * SCALE - size * DESCEND;
     let mut cursor = line.bbox.x0 as f64 * SCALE;
-    let ink = line.color;
+    // 逐字自己的墨色：chars 与 text 的非空白字符按序一一对应。
+    // 行色（众数）只做兜底，正常情况下同一行也允许混色（如红笔批注混在黑字行）。
+    let char_colors: Vec<[u8; 3]> = line.chars.iter().map(|c| c.color).collect();
+    let mut visible_index = 0usize;
 
     for (char_index, ch) in text.chars().enumerate() {
         let step = advance(ch, size);
         if !ch.is_whitespace() {
+            let ink = char_colors
+                .get(visible_index)
+                .copied()
+                .unwrap_or(line.color);
+            visible_index += 1;
             // 先写「写错的同字」：脏字库里已经带好 7~8 道涂改痕迹
             if marked.binary_search(&char_index).is_ok() {
                 if let Some(dirty) = dirt.glyph(ch)? {

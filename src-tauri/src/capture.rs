@@ -161,9 +161,45 @@ struct Global {
     self_port: AtomicU16,
     count: AtomicU64,
     since: Mutex<String>,
+    /// 常开的近期请求环（与抓包开关无关）：内部智能体「看请求」的统一数据源
+    recent: Mutex<VecDeque<RecentEntry>>,
+    pending: Mutex<HashMap<String, RecentEntry>>,
+    /// 页面动静环（console / 异常 / 已启用域的事件）
+    page_events: Mutex<VecDeque<PageEvent>>,
+    page_seq: AtomicU64,
 }
 
 static G: OnceLock<Global> = OnceLock::new();
+
+const RECENT_CAP: usize = 200;
+const RECENT_PENDING_CAP: usize = 512;
+const RECENT_BODY_CHARS: usize = 4000;
+const PAGE_EVENT_CAP: usize = 150;
+
+#[derive(Clone)]
+pub(crate) struct RecentEntry {
+    id: String,
+    tab: String,
+    at: String,
+    method: String,
+    url: String,
+    kind: String,
+    post: Option<String>,
+    status: u16,
+    mime: String,
+    size: f64,
+    err: Option<String>,
+    body: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PageEvent {
+    seq: u64,
+    tab: String,
+    at: String,
+    kind: String,
+    text: String,
+}
 
 fn global() -> &'static Global {
     G.get_or_init(|| Global {
@@ -173,6 +209,10 @@ fn global() -> &'static Global {
         self_port: AtomicU16::new(0),
         count: AtomicU64::new(0),
         since: Mutex::new(String::new()),
+        recent: Mutex::new(VecDeque::new()),
+        pending: Mutex::new(HashMap::new()),
+        page_events: Mutex::new(VecDeque::new()),
+        page_seq: AtomicU64::new(0),
     })
 }
 
@@ -217,12 +257,9 @@ pub(crate) fn log_path() -> Option<PathBuf> {
 
 // ---------------- 开关 ----------------
 
-fn capture_dir(app: &AppHandle) -> Result<PathBuf> {
-    let base = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Platform(format!("取应用数据目录失败：{e}")))?;
-    Ok(base.join("capture"))
+fn capture_dir(_app: &AppHandle) -> Result<PathBuf> {
+    // 抓包记录属于日志，统一放 logs/
+    Ok(crate::paths::logs()?.join("capture"))
 }
 
 /// 打开抓包：新建一份日志文件、立刻开始写，返回日志路径。
@@ -301,6 +338,7 @@ fn new_log(dir: &Path) -> Result<(PathBuf, File)> {
 // ---------------- 事件入口（CDP 回调里调） ----------------
 
 fn emit(ev: Ev) {
+    feed_recent(&ev);
     let g = global();
     if !g.on.load(Ordering::Relaxed) {
         return;
@@ -312,6 +350,150 @@ fn emit(ev: Ev) {
     if let Some(tx) = tx {
         let _ = tx.send(ev);
     }
+}
+
+fn feed_recent(ev: &Ev) {
+    let g = global();
+    match ev {
+        Ev::Begin { tab, id, at, method, url, kind, post, .. } => {
+            if skip_url(url) {
+                return;
+            }
+            let mut p = g.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if p.len() > RECENT_PENDING_CAP {
+                p.clear();
+            }
+            p.insert(
+                id.clone(),
+                RecentEntry {
+                    id: id.clone(),
+                    tab: tab.clone(),
+                    at: at.clone(),
+                    method: method.clone(),
+                    url: url.clone(),
+                    kind: kind.clone(),
+                    post: post.clone(),
+                    status: 0,
+                    mime: String::new(),
+                    size: 0.0,
+                    err: None,
+                    body: None,
+                },
+            );
+        }
+        Ev::Head(HeadEv { id, head }) => {
+            if let Some(e) = g
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(id)
+            {
+                e.status = head.status;
+                e.mime = head.mime.clone();
+                e.size = head.size;
+            }
+        }
+        Ev::End { id, size, err, .. } => {
+            let entry = g
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id);
+            if let Some(mut e) = entry {
+                if *size > 0.0 {
+                    e.size = *size;
+                }
+                e.err = err.clone();
+                let mut r = g.recent.lock().unwrap_or_else(|e| e.into_inner());
+                r.push_back(e);
+                while r.len() > RECENT_CAP {
+                    r.pop_front();
+                }
+            }
+        }
+        Ev::Body { id, body } => {
+            if let Some(b) = body {
+                let mut r = g.recent.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(e) = r.iter_mut().rev().find(|e| e.id == *id) {
+                    e.body = Some(b.chars().take(RECENT_BODY_CHARS).collect());
+                }
+            }
+        }
+    }
+}
+
+/// 近期请求（最新在前）。内部智能体「看请求/响应」的统一入口，
+/// 与抓包开关无关——订阅常挂，环里永远有数据。
+pub fn recent(label: Option<&str>, limit: usize) -> serde_json::Value {
+    let g = global();
+    let r = g.recent.lock().unwrap_or_else(|e| e.into_inner());
+    let requests: Vec<serde_json::Value> = r
+        .iter()
+        .rev()
+        .filter(|e| label.map_or(true, |l| e.tab == l))
+        .take(limit)
+        .map(|e| {
+            serde_json::json!({
+                "tab": e.tab,
+                "at": e.at,
+                "method": e.method,
+                "url": e.url,
+                "type": e.kind,
+                "status": e.status,
+                "mime": e.mime,
+                "bytes": e.size,
+                "error": e.err,
+                "post": e.post,
+                "body": e.body,
+            })
+        })
+        .collect();
+    serde_json::json!({ "requests": requests })
+}
+
+fn push_page_event(tab: &str, kind: &str, text: String) {
+    let g = global();
+    let mut r = g.page_events.lock().unwrap_or_else(|e| e.into_inner());
+    let seq = g.page_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    r.push_back(PageEvent {
+        seq,
+        tab: tab.to_string(),
+        at: now_clock(),
+        kind: kind.to_string(),
+        text,
+    });
+    while r.len() > PAGE_EVENT_CAP {
+        r.pop_front();
+    }
+}
+
+/// 页面动静（console / 异常 / 已启用域的事件），最新在前，带游标续读。
+pub fn page_events(label: Option<&str>, after: u64, limit: usize) -> serde_json::Value {
+    let g = global();
+    let r = g.page_events.lock().unwrap_or_else(|e| e.into_inner());
+    let visible = |e: &PageEvent| label.map_or(true, |l| e.tab == l) && e.seq > after;
+    let events: Vec<serde_json::Value> = r
+        .iter()
+        .rev()
+        .filter(|e| visible(e))
+        .take(limit)
+        .map(|e| {
+            serde_json::json!({
+                "seq": e.seq,
+                "tab": e.tab,
+                "at": e.at,
+                "kind": e.kind,
+                "text": e.text,
+            })
+        })
+        .collect();
+    let cursor = r
+        .iter()
+        .rev()
+        .find(|e| label.map_or(true, |l| e.tab == l))
+        .map(|e| e.seq)
+        .unwrap_or(after);
+    serde_json::json!({ "events": events, "cursor": cursor })
 }
 
 /// 这个 URL 要不要记。工具栏自己那个端口的请求必须挡掉：
@@ -1077,8 +1259,8 @@ mod win {
             keep_alive(recv);
         }
 
-        // 打开网络域。参数留空：WebView2 只实现了 CDP 的一个子集，多传字段
-        // 有被拒的风险，而默认缓冲对我们抓的接口响应完全够用。
+        // 打开网络域与运行时域（控制台/异常）。参数留空：WebView2 只实现了
+        // CDP 的一个子集，多传字段有被拒的风险，而默认缓冲够用。
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_hr, _r| Ok(())));
         unsafe {
             core.CallDevToolsProtocolMethod(
@@ -1088,16 +1270,20 @@ mod win {
             )
         }
         .map_err(|e| format!("Network.enable：{e}"))?;
+        unsafe {
+            core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Runtime.enable"),
+                &HSTRING::from("{}"),
+                &handler,
+            )
+        }
+        .map_err(|e| format!("Runtime.enable：{e}"))?;
         Ok(())
     }
 
     fn event_json(
         args: Option<&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DevToolsProtocolEventReceivedEventArgs>,
     ) -> Option<String> {
-        // 先看开关：关掉时连 JSON 都不解析，白白省下每次请求的开销
-        if !is_on() {
-            return None;
-        }
         let args = args?;
         let mut p = PWSTR::null();
         unsafe { args.ParameterObjectAsJson(&mut p).ok()? };
@@ -1260,6 +1446,37 @@ mod win {
             || m.contains("xml")
             || m.contains("x-www-form-urlencoded")
             || m.contains("graphql")
+    }
+
+    fn on_console(label: &str, json: &str) {
+        let Some(v) = parse(json) else { return };
+        let kind = v["type"].as_str().unwrap_or("log").to_string();
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(args) = v["args"].as_array() {
+            for a in args {
+                let text = a["description"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| a["value"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| a["value"].to_string());
+                parts.push(text);
+            }
+        }
+        push_page_event(label, "console", format!("{kind} {}", parts.join(" ")));
+    }
+
+    fn on_exception(label: &str, json: &str) {
+        let Some(v) = parse(json) else { return };
+        let d = &v["exceptionDetails"];
+        let mut text = d["text"].as_str().unwrap_or("").to_string();
+        if let Some(desc) = d["exception"]["description"].as_str() {
+            text.push_str(&format!(" {desc}"));
+        }
+        if let Some(url) = d["url"].as_str() {
+            let line = d["lineNumber"].as_i64().unwrap_or(0) + 1;
+            text.push_str(&format!("（{url}:{line}）"));
+        }
+        push_page_event(label, "exception", text);
     }
 
     fn fetch_body(core: &ICoreWebView2, id: String) {

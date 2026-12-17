@@ -1,0 +1,16 @@
+# [qingqian] 占位 crate：codex-otel 未 vendor（原 crate 拖 codex-api/codex-http-client 等内部链，
+# 且青签不接 Statsig/OpenTelemetry 遥测）。本 crate 只保留 windows-sandbox 用到的类型形状，
+# 所有入口返回「未初始化」（None），与真实遥测未开启时的行为一致。沙箱本体逻辑零改动。
+[package]
+edition = "2024"
+name = "codex-otel"
+version = "0.1.0"
+
+[lib]
+name = "codex_otel"
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+anyhow = "1"
+serde = "1"

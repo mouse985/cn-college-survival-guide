@@ -312,6 +312,7 @@ fn parse_py_questions(document: &Html) -> Result<Vec<WorkQuestion>> {
             blanks,
             images: collect_images(&title, &img_sel),
             attachments,
+            course: None,
         });
     }
 
@@ -485,6 +486,7 @@ fn parse_timu_questions(document: &Html) -> Result<Vec<WorkQuestion>> {
                 .map(|el| collect_images(el, &img_sel))
                 .unwrap_or_default(),
             attachments,
+            course: None,
         });
     }
 
@@ -526,7 +528,12 @@ pub fn question_prompt(question: &WorkQuestion) -> String {
     } else {
         format!("{kind_name}{}", question.label)
     };
-    let mut parts = vec![format!("【{head}】{stem}")];
+    let mut parts = Vec::new();
+    // 场景事实（课程/章节）：来源给的中性事实，做题端、审题、指挥官共用
+    if let Some(course) = question.course.as_deref().filter(|c| !c.trim().is_empty()) {
+        parts.push(course.trim().to_string());
+    }
+    parts.push(format!("【{head}】{stem}"));
     // 题型必须明写：页面来的题目没有「以下哪项」这种提示，模型看不出单选还是多选，
     // 多选只给一个字母是最常见的错答方式。
     if question.kind == "multiple" {
@@ -1023,6 +1030,52 @@ pub(crate) fn candidate_hint(question: &WorkQuestion, raw: &str) -> Option<Strin
     }
 }
 
+/// 该不该为这道题的歧义再复核一次（纯判定，便于单测）
+///
+/// 三个条件缺一不查：
+/// - `already`：一次作答只复核一次，别让复核自己套娃；
+/// - 主观题没有「判不出来」这回事，复核对它没有意义；
+/// - `hint` 是复核的入口：原文里连候选都提不出来（空串、纯中文乱答）时，
+///   复核只能瞎猜，比不复核更糟。
+pub(crate) fn should_recheck(kind: &str, hint: Option<&str>, already: bool) -> bool {
+    !already
+        && !crate::agent::QuestionKind::from_kind_str(kind).is_subjective()
+        && matches!(hint.map(str::trim), Some(h) if !h.is_empty())
+}
+
+/// 复核后仍然判不出来的原因文案（纯函数，便于把措辞钉在测试里）
+///
+/// 「歧义」两个字是契约：前端 `needsReview()` 按 `/歧义|待人工|ambiguous/i`
+/// 认待人工，前缀丢了字就退化成「普通跳过」。
+pub(crate) fn recheck_reason(detail: &str) -> String {
+    format!("复核后仍歧义（{detail}）")
+}
+
+/// 把模型原文压成一行并截断：留痕只需要「它到底说了什么」的前几十个字
+///
+/// 歧义原因里带原文是给人看的，换行会把表格状的留痕撑乱，超长的
+/// 思考残留也没有信息量。
+pub(crate) fn brief_chars(text: &str, max: usize) -> String {
+    let one_line = text.replace(['\n', '\r'], " ");
+    let trimmed = one_line.trim();
+    if trimmed.chars().count() <= max {
+        return trimmed.to_string();
+    }
+    let head: String = trimmed.chars().take(max).collect();
+    format!("{head}…")
+}
+
+#[cfg(test)]
+mod recheck_tests {
+    use super::*;
+
+    #[test]
+    fn brief_chars_flattens_and_truncates() {
+        assert_eq!(brief_chars("a\nb\rc", 80), "a b c");
+        assert_eq!(brief_chars("一二三四五", 3), "一二三…");
+    }
+}
+
 /// 复核候选（选择题 / 判断题）：原文字母的完整候选集
 ///
 /// 与 [`pick_letters`] 共用同一套正则与字母表，但**只汇聚、不判定**：
@@ -1406,10 +1459,15 @@ pub async fn scan_works_for_course(
             )));
         }
         if page == 1 {
-            // 落一份原文：结构一次对不上时直接看文件，不用反复猜
+            // 落一份原文：结构一次对不上时直接看文件，不用反复猜。调试旁路写不进去
+            // 只留痕，绝不让它把整次扫描打断。
             let file = dump_dir.join("task-list.html");
-            std::fs::write(&file, &html)
-                .map_err(|e| AppError::Store(format!("写作业列表原文失败: {e}")))?;
+            if let Err(e) = std::fs::write(&file, &html) {
+                crate::diag::log(
+                    "work",
+                    &format!("写作业列表原文失败（{}）：{e}", file.display()),
+                );
+            }
         }
 
         let document = Html::parse_document(&html);
@@ -1788,6 +1846,7 @@ pub fn parse_question_page(html: &str) -> Result<Option<QuestionPage>> {
             blanks,
             images: Vec::new(),
             attachments,
+            course: None,
         },
         cp: cp_prefix(html),
         had_old_answer,
@@ -3394,6 +3453,7 @@ mod tests {
             blanks: 0,
             images: Vec::new(),
             attachments: Vec::new(),
+            course: None,
         };
         assert_eq!(
             question_prompt(&question),
@@ -3415,6 +3475,7 @@ mod tests {
             blanks: 0,
             images: Vec::new(),
             attachments: Vec::new(),
+            course: None,
         };
         let fenced = "```c\n#include <stdio.h>\nint main(){return 0;}\n```";
         assert_eq!(
@@ -3546,6 +3607,7 @@ mod tests {
             blanks: 1,
             images: Vec::new(),
             attachments: Vec::new(),
+            course: None,
         }
     }
 

@@ -88,8 +88,10 @@ pub fn prepare(app: &tauri::AppHandle) {
             roots.push(dir);
         }
     };
+    if let Ok(dir) = crate::paths::shared() {
+        push(dir);
+    }
     for dir in [
-        path.app_data_dir(),
         path.document_dir(),
         path.download_dir(),
         path.picture_dir(),

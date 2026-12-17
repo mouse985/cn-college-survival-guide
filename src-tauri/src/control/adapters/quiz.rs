@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::agent::{AnswerAgent, Ask, BatchAnswer, BatchItem, Judge};
+use crate::agent::{AnswerAgent, Ask, BatchAnswer, BatchItem};
 use crate::api::client::ChaoxingClient;
 use crate::api::{quiz, work};
 use crate::error::{AppError, Result};
@@ -95,10 +95,6 @@ impl<'a, 'c> QuizBackend<'a, 'c> {
 }
 
 impl SolveBackend for QuizBackend<'_, '_> {
-    async fn judge(&self, content: &Value) -> Result<Judge> {
-        self.ctx.agent.judge(content).await
-    }
-
     async fn answer_batch(&self, items: &[BatchItem]) -> Result<Vec<BatchAnswer>> {
         self.ctx.agent.answer_batch(items).await
     }
@@ -119,10 +115,11 @@ impl SolveBackend for QuizBackend<'_, '_> {
         task_dir: &std::path::Path,
         sink: &dyn crate::agent_next::progress::ProgressSink,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        supervisor: Option<&crate::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<crate::agent::AgentAnswer> {
         self.ctx
             .agent
-            .answer_instrumented(ask, task_dir, sink, cancel)
+            .answer_instrumented(ask, task_dir, sink, cancel, supervisor)
             .await
     }
 
@@ -394,6 +391,7 @@ mod tests {
             blanks: 0,
             images: Vec::new(),
             attachments: Vec::new(),
+            course: None,
         }
     }
 

@@ -3,21 +3,18 @@
 //! 形态：`:core` 写一条请求 → 拉起 `:agent` → `:agent` 只执行这一个工具、
 //! 写回结果、记一行日志、`stopSelf()`。下次调用再冷启动。
 //!
-//! 为什么要拆：Python 沙箱与 WebView 渲染都曾把整个进程 abort 掉（TLS key 耗尽、
-//! 栈溢出）。放在 `:core` 里，一次工具崩溃就会带着队列一起消失；放在这里，
+//! 为什么要拆：Word 渲染曾把整个进程 abort 掉（TLS key 耗尽、栈溢出）。
+//! 放在 `:core` 里，一次工具崩溃就会带着队列一起消失；放在这里，
 //! 最坏只是这一次工具调用失败，逐题进度和快照都还在。
+//! 安卓不提供代码执行，这里没有解释器。
 
 use crate::error::{AppError, Result};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// 一次工具调用的总超时
-///
-/// 必须比 `run_python` 自己的硬超时更长（默认 90s、上限 120s）：
-/// 早先这里是 60s，和 Python 的 60s 撞在一起，结果是 `:core` 先超时、
-/// 拿到「工具进程无响应」，脚本重启前存好的图和 stdout 全部丢失。
-/// 这里只兜「进程被杀/没写回执」，让工具自己的超时先说话。
+/// 一次工具调用的总超时。这里只兜「进程被杀/没写回执」，
+/// 让工具自己的超时先说话。
 const CALL_TIMEOUT: Duration = Duration::from_secs(150);
 /// 结果轮询间隔：文件就绪即返回，不用等满
 const POLL: Duration = Duration::from_millis(50);
@@ -147,7 +144,7 @@ pub extern "system" fn Java_com_qingqian_app_AgentBridge_nativeLog(
     message: jni::objects::JString,
 ) {
     if let Some(text) = java_string(&mut env, &message) {
-        crate::diag::log("agent", &text);
+        crate::diag::log("host", &text);
     }
 }
 
@@ -162,8 +159,6 @@ pub extern "system" fn Java_com_qingqian_app_AgentBridge_nativeRunTool(
     _class: jni::objects::JClass,
     request_path: jni::objects::JString,
 ) -> jni::sys::jstring {
-    // 缓存 JavaVM，供 run_python 反向调用 Kotlin 的 PyRuntime 使用
-    crate::runtime::android::init(&mut env);
     let body = match java_string(&mut env, &request_path) {
         Some(path) => run_request(Path::new(&path)),
         None => failure("工具请求路径为空"),
@@ -195,14 +190,15 @@ fn run_request(path: &Path) -> String {
 
     let result = match op {
         "markdown_to_docx" => run_docx(&args),
-        "run_python" => run_python(&args),
+        // code_shot 不参与安卓链路（审题的「能否手机完成」位会先把需要跑代码的题
+        // 跳过），:agent 只留文档渲染这类无解释器工具
         other => Err(AppError::Api(format!("工具进程不支持 {other}"))),
     };
 
     let elapsed = started.elapsed().as_millis();
     match result {
         Ok(content) => {
-            crate::diag::log("agent", &format!("op={op} 耗时={elapsed}ms ok=true"));
+            crate::diag::log("host", &format!("op={op} 耗时={elapsed}ms ok=true"));
             json!({ "ok": true, "content": content, "error": Value::Null }).to_string()
         }
         Err(e) => {
@@ -238,27 +234,6 @@ fn run_docx(args: &Value) -> Result<String> {
         "images": report.images,
     })
     .to_string())
-}
-
-/// `run_python`：交给同进程的 Chaquopy 执行。
-///
-/// `out_dir` 由 `:core` 的 `with_output` 补上，就是本题的私有根目录；
-/// 这里不做路径拼装，只校验它存在。
-#[cfg(target_os = "android")]
-fn run_python(args: &Value) -> Result<String> {
-    let out = args
-        .get("out_dir")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| AppError::Api("run_python 缺少 out_dir 参数".into()))?;
-    let dir = Path::new(out);
-    if !dir.is_dir() {
-        return Err(AppError::Api(format!(
-            "run_python 的题目目录不存在: {}",
-            dir.display()
-        )));
-    }
-    crate::runtime::run(args, dir)
 }
 
 #[cfg(target_os = "android")]

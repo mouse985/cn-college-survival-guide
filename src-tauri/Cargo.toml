@@ -1,6 +1,6 @@
 [package]
 name = "qingqian"
-version = "1.0.9"
+version = "1.1.0"
 description = "多账号学习通签到助手"
 authors = ["qingqian"]
 edition = "2024"
@@ -22,9 +22,12 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+libsqlite3-sys = { version = "0.30", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # charset：网页工具要抓的百科/文档站大量是 GBK/GB2312，没有它 reqwest 只能按 UTF-8 解出乱码，
@@ -57,7 +60,7 @@ url = "2"
 # 日志脱敏：统一抹掉日志里可能出现的 Key / Bearer / token 查询参数
 regex = "1"
 # 题面图片直传多模态模型：下载后按最长边缩放并转 JPEG
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff"] }
 # 作业页/卡片 description 的 HTML 解析（题目块、选项、隐藏字段）
 scraper = "0.21"
 tauri-plugin-mock-location = { path = "plugins/mock-location" }
@@ -66,9 +69,13 @@ docx-rs = "0.4.22"
 # 这个库负责把那一处清空（顺带单测也用它解包检查 XML）
 zip = { version = "8", default-features = false, features = ["deflate"] }
 pulldown-cmark = "0.13.6"
+# 科研助手：arXiv Atom 与 PubMed efetch 是 XML，用最小纯 Rust 解析器
+quick-xml = "0.37"
 # 博思主观作业的老师附件多是 PDF：要把要求原文抽出来喂给模型，
 # 否则只能看着文件名编内容。纯 Rust 实现，安卓目标同样能编
 pdf-extract = "0.8"
+# 科研上传：xlsx 解析（纯 Rust，读方向；写方向由 Python openpyxl 承担）
+calamine = "0.40"
 # 校园手写稿：解析器（docx→页面栅格/行位）+ 转换器（栅格→手写稿）。
 # 桌面端走 Word COM + MuPDF；安卓端在 xiaoyuan 内部切成纯 Rust docx 解析，
 # mupdf 依赖只挂在非安卓目标上，所以这里可以全平台依赖。
@@ -103,6 +110,10 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Registry",
+    # 禁网工具：CreateToolhelp32Snapshot 枚举运行中进程
+    "Win32_System_Diagnostics_ToolHelp",
+    # 禁网工具：INetFwPolicy2 写防火墙规则（不走 netsh 命令行，参数无解析歧义）
+    "Win32_NetworkManagement_WindowsFirewall",
     # 官方系统级位置覆盖：Windows.Devices.Geolocation.Provider（LAF 受限）
     "Devices_Geolocation",
     "Devices_Geolocation_Provider",
@@ -123,12 +134,47 @@ sha1 = "0.10"
 rand_core = { version = "0.6", features = ["getrandom"] }
 # 导入文档时弹原生文件选择框（不引入 Tauri dialog 插件，避免额外权限配置）
 rfd = "0.15"
+# terminal 地基：codex-rs vendored 终端执行栈 + 沙箱体系（只挂桌面目标，
+# 安卓不带终端，见 src/terminal/mod.rs 的 cfg 门）。
+codex-protocol = { path = "terminal/vendor/protocol" }
+codex-network-proxy = { path = "terminal/vendor/network-proxy" }
+codex-otel = { path = "terminal/vendor/otel" }
+codex-apply-patch = { path = "terminal/vendor/apply-patch" }
+codex-file-system = { path = "terminal/vendor/file-system" }
+codex-utils-absolute-path = { path = "terminal/vendor/absolute-path" }
+codex-utils-head-tail-buffer = { path = "terminal/vendor/head-tail-buffer" }
+codex-utils-path-uri = { path = "terminal/vendor/path-uri" }
+codex-utils-pty = { path = "terminal/vendor/pty" }
+codex-utils-string = { path = "terminal/vendor/string" }
+codex-sandboxing = { path = "terminal/vendor/sandboxing" }
+codex-windows-sandbox = { path = "terminal/vendor/windows-sandbox" }
+# [qingqian] unified_exec 用 TaskTracker/TaskTrackerToken，需要 tokio-util 的 rt feature。
+tokio-util = { version = "0.7.18", features = ["rt"] }
+async-channel = "2.3.1"
+rand = "0.9"
+shlex = "1"
+tracing = { version = "0.1.44", features = ["log"] }
+which = "8"
+# [qingqian] unified_exec 的 terminate_all_processes 用 join_all 并发收口多个 PTY 会话。
+futures = "0.3"
+codex-utils-process = { path = "terminal/vendor/process" }
+[target.'cfg(not(target_os = "android"))'.dependencies.windows-sys]
+version = "0.61.2"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+]
 
 # Linux 桌面端：系统通知。lib.rs 在 not(android) 下统一调用它，
 # 而该 crate 原本只挂在 windows 块，Linux 目标会找不到。
 # 只新增这一块，不改动上面的 windows 依赖。
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri-plugin-notification = "2"
+
+# 只给 examples / tests 用（正常 cargo build 不含 dev-dependencies）：
+# research_course 评测脚本要监听 Ctrl+C，tokio 默认 features 不含 signal
+[dev-dependencies]
+tokio = { version = "1", features = ["signal"] }
 
 
 # debug 包剥离调试符号，避免 .so 里塞满符号表把安装包撑到上百 MB
@@ -177,4 +223,24 @@ strip = true
 [workspace]
 # qvcodec 是零依赖的自研视频编解码器 crate，独立成 workspace 成员，
 # 这样 `cargo check -p qvcodec` 不会牵动本体的依赖树。
-members = ["qvcodec"]
+# terminal/vendor/ 是从 codex-rs vendored 的终端执行栈 + 沙箱体系（见
+# .trae/documents/Codex终端地基复制集成计划.md），包名保留 codex 原名。
+members = [
+    "qvcodec",
+    "terminal/vendor/absolute-path",
+    "terminal/vendor/apply-patch",
+    "terminal/vendor/file-system",
+    "terminal/vendor/head-tail-buffer",
+    "terminal/vendor/home-dir",
+    "terminal/vendor/network-proxy",
+    "terminal/vendor/otel",
+    "terminal/vendor/path-uri",
+    "terminal/vendor/path-utils",
+    "terminal/vendor/process",
+    "terminal/vendor/protocol",
+    "terminal/vendor/pty",
+    "terminal/vendor/sandboxing",
+    "terminal/vendor/string",
+    "terminal/vendor/uds",
+    "terminal/vendor/windows-sandbox",
+]

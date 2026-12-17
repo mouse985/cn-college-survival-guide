@@ -77,7 +77,14 @@ pub(crate) async fn open_captcha(
         .collect::<Vec<_>>()
         .join("; ");
 
-    let returned = platform::solve_captcha(&app, &url, &cookie_text).await?;
+    let returned = platform::solve_captcha(
+        &app,
+        &url,
+        &cookie_text,
+        crate::models::Platform::Chaoxing,
+        &uid,
+    )
+    .await?;
     let incoming = parse_cookie_string(&returned);
     if incoming.is_empty() {
         return Err(AppError::Platform("验证码验证没有回传登录信息".into()));

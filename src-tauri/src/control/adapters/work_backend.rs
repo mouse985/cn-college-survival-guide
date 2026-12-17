@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use crate::agent::{AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem, Judge};
+use crate::agent::{AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem};
 use crate::agent_next::progress::ProgressSink;
 use crate::api::client::ChaoxingClient;
 use crate::error::{AppError, Result};
@@ -20,10 +20,13 @@ use super::super::backend::SolveBackend;
 use super::super::ir::QuestionIR;
 
 /// 基于 `WorkQuestion` 的做题后端
+///
+/// 审题不在后端契约里：交付形态由主控的 `control::judge` 判定。
 pub struct WorkBackend<'a, 'c> {
     agent: &'a AnswerAgent,
     client: &'c ChaoxingClient,
-    questions: HashMap<String, WorkQuestion>,
+    /// 原始题目登记表；驱动模式逐页喂题，用锁支持增量登记
+    questions: std::sync::Mutex<HashMap<String, WorkQuestion>>,
 }
 
 impl<'a, 'c> WorkBackend<'a, 'c> {
@@ -35,19 +38,28 @@ impl<'a, 'c> WorkBackend<'a, 'c> {
         Self {
             agent,
             client,
-            questions: questions
-                .iter()
-                .map(|question| (question.qid.clone(), question.clone()))
-                .collect(),
+            questions: std::sync::Mutex::new(
+                questions
+                    .iter()
+                    .map(|question| (question.qid.clone(), question.clone()))
+                    .collect(),
+            ),
         }
+    }
+
+    /// 增量喂题：逐页/逐题采集的入口每拿到一题就登记进来
+    ///
+    /// `&self`：驱动模式下 ControlAgent 持有本后端的共享引用，
+    /// 登记靠内部锁，不改引用关系。
+    pub fn add_question(&self, question: &WorkQuestion) {
+        self.questions
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(question.qid.clone(), question.clone());
     }
 }
 
 impl SolveBackend for WorkBackend<'_, '_> {
-    async fn judge(&self, content: &Value) -> Result<Judge> {
-        self.agent.judge(content).await
-    }
-
     async fn answer_batch(&self, items: &[BatchItem]) -> Result<Vec<BatchAnswer>> {
         self.agent.answer_batch(items).await
     }
@@ -68,20 +80,24 @@ impl SolveBackend for WorkBackend<'_, '_> {
         task_dir: &Path,
         sink: &dyn ProgressSink,
         cancel: Option<&AtomicBool>,
+        supervisor: Option<&crate::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<AgentAnswer> {
         self.agent
-            .answer_instrumented(ask, task_dir, sink, cancel)
+            .answer_instrumented(ask, task_dir, sink, cancel, supervisor)
             .await
     }
 
     async fn content_for(&self, question: &QuestionIR, task_dir: &Path) -> Result<Value> {
         let source = self
             .questions
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
             .get(&question.qid)
+            .cloned()
             .ok_or_else(|| AppError::Api(format!("找不到题 {}", question.qid)))?;
         self.agent
             .solver()
-            .content_for(self.client, source, task_dir)
+            .content_for(self.client, &source, task_dir)
             .await
     }
 }

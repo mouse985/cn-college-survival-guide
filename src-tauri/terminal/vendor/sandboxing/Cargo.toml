@@ -1,0 +1,41 @@
+# [qingqian] vendored from codex-rs/sandboxing：workspace 引用改具体版本或 vendored path。
+# codex-mxc-sandbox 不 vendor（mxc-sdk 是外部 git 仓库）→ MXC 后端剥除，见源码 [qingqian] 注释；
+# codex-network-proxy 不 vendor（3.9 万行 MITM 代理栈）→ 用 vendor/network-proxy 的类型占位。
+[package]
+edition = "2024"
+name = "codex-sandboxing"
+version = "0.1.0"
+
+[lib]
+name = "codex_sandboxing"
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+anyhow = "1"
+codex-network-proxy = { path = "../network-proxy" }
+codex-protocol = { path = "../protocol" }
+codex-uds = { path = "../uds" }
+codex-utils-absolute-path = { path = "../absolute-path" }
+codex-utils-path-uri = { path = "../path-uri" }
+codex-utils-pty = { path = "../pty" }
+codex-windows-sandbox = { path = "../windows-sandbox" }
+dunce = "1.0.4"
+libc = "0.2.182"
+lru = "0.18.2"
+serde_json = "1.0.157"
+regex-lite = "0.1.8"
+tokio = { version = "1", features = ["rt", "sync"] }
+tracing = { version = "0.1.44", features = ["log"] }
+which = "8"
+
+# [qingqian] 青签只构建 Windows 目标：linux/unix 专属依赖块（codex-statsig/rustix/once_cell/
+# codex-shell-command）与 codex-otel 依赖整体剥除，对应 cfg 代码在 Windows 目标不编译。
+[target.'cfg(windows)'.dependencies]
+codex-utils-home-dir = { path = "../home-dir" }
+
+[dev-dependencies]
+anyhow = "1"
+pretty_assertions = "1.4.1"
+tempfile = "3.23.0"
+tokio = { version = "1", features = ["macros", "rt", "time"] }

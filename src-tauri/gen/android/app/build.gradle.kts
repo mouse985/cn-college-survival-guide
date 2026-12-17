@@ -4,7 +4,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("com.chaquo.python")
     id("rust")
 }
 
@@ -38,8 +37,8 @@ android {
     compileSdk = 37
     namespace = "com.qingqian.app"
 
-    // 端内 Python 解释器放在 lib/ 下执行：必须解压到 nativeLibraryDir，
-    // 否则 targetSdk >= 29 的 SELinux 策略会拒绝 exec 应用目录里的二进制
+    // Rust .so 保留解压打包（useLegacyPackaging）：从 APK 内直读的
+    // 未压缩 so 加载路径更挑剔，解压装是最稳的口径
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -120,27 +119,8 @@ android {
     }
 }
 
-// 端内 Python 运行时。业务代码不放在 src/main/python：
-// 智能体生成的脚本在题目目录里，运行时用 exec 执行，不经过 Chaquopy 的编译期。
-// 这里只负责把 CPython 3.13 与预置 C 扩展打进 jniLibs。
-chaquopy {
-    defaultConfig {
-        version = "3.13"
-        // 构建机上的 Python：Chaquopy 用它建 venv、跑 pip。
-        // 不写死的话插件会去 PATH 里找 `py`/`python`，本机 PATH 上第一个 `py`
-        // 是一个带非法字符的第三方插件目录，配置阶段就直接失败。
-        buildPython("D:/miniconda3/python.exe")
-        // 智能体的安卓能力边界就由这里决定：只有这四类库可用，
-        // 题面点名其它库（scipy/sklearn/…）时审题会判 needs_native 并跳过。
-        // 少了它们，作图/数据分析题会跑到一半反复探测 sys.path 最后失败。
-        pip {
-            install("numpy")
-            install("pandas")
-            install("matplotlib")
-            install("pillow")
-        }
-    }
-}
+// 安卓不提供代码执行：Chaquopy 运行时已退役（PyRuntime.kt 已删除），
+// 需要跑代码的题在审题「能否手机完成」位被跳过，:agent 只留 docx/渲染。
 
 // 校园撰写（手写稿）运行期数据：只打 bin 字库。
 // strokes/、skeleton/、ai-strokes.json 等明文数据库只用于生成 bin，
@@ -156,41 +136,12 @@ val zipXiaoyuanData = tasks.register<Zip>("zipXiaoyuanData") {
     isReproducibleFileOrder = true
 }
 // AGP 9 起 SourceSet API 拒收 Provider（无法区分 generated/static），解包成静态目录；
-// 任务依赖不能自动携带，靠下面第 ~162 行对 *Assets 任务的显式 dependsOn 保证。
-// 与 harness 目录（.get().asFile）同一写法。
+// 任务依赖不能自动携带，靠下面对 *Assets 任务的显式 dependsOn 保证。
 android.sourceSets.getByName("main").assets.srcDir(xiaoyuanAssets.get().asFile)
 tasks.named("preBuild") { dependsOn(zipXiaoyuanData) }
-// 与 harness 同理：Gradle 会校验「消费了没有生产者的目录」，
+// 与 xiaoyuan 同理：Gradle 会校验「消费了没有生产者的目录」，
 // 资产合并任务必须显式依赖打包任务。
 tasks.matching { it.name.endsWith("Assets") }.configureEach { dependsOn(zipXiaoyuanData) }
-
-// 安卓与桌面共用同一份 Python 执行外壳 harness.py：
-// 「执行 + 自动存图 + 收集 figures」只在那一份里实现。
-// 早先 PyRuntime.kt 自己重写了一遍执行逻辑，安卓就永远拿不到 figures[]，
-// 模型没有图片绝对路径可插，Word 里的图表只能留空。
-// 这里把它在构建期拷进 Chaquopy 的 python 源目录，不在仓库里再存一份副本。
-// 注意 python 源目录挂在 chaquopy.sourceSets 下，不是 android.sourceSets。
-val harnessDir = layout.buildDirectory.dir("generated/harness").get().asFile
-val syncHarness = tasks.register<Copy>("syncHarness") {
-    from(rootProject.file("../../resources/python/harness.py"))
-    into(harnessDir)
-}
-tasks.named("preBuild") { dependsOn(syncHarness) }
-
-chaquopy {
-    sourceSets {
-        getByName("main") {
-            srcDir(harnessDir)
-        }
-    }
-}
-
-// Chaquopy 把上面的目录当输入，必须显式声明「谁先跑」：
-// Gradle 9 会校验「用了没有生产者的目录」，缺这行配置阶段就直接失败。
-// SourceDirectorySet 在这版 Gradle 的 Kotlin DSL 里没有 builtBy，
-// 只能挂在消费方任务上。
-tasks.matching { it.name.endsWith("PythonSources") || it.name.endsWith("PythonAssets") }
-    .configureEach { dependsOn(syncHarness) }
 
 kotlin {
     compilerOptions {

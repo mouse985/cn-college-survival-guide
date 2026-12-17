@@ -32,6 +32,7 @@ import android.webkit.WebChromeClient.CustomViewCallback
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
@@ -166,6 +167,9 @@ class PlatformWebActivity : AppCompatActivity() {
             injectCookies(injected.orEmpty(), url)
             wv.loadUrl(url)
         } else if (clearCookies) {
+            // 安卓整机只有一份网页存储：除 Cookie 外，站点还可能在 localStorage
+            // 里记住上一个账号。只清 Cookie 不够，两样一起清才是干净的登录
+            WebStorage.getInstance().deleteAllData()
             CookieManager.getInstance().removeAllCookies {
                 runOnUiThread { webView?.loadUrl(url) }
             }

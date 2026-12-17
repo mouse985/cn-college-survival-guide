@@ -1,8 +1,8 @@
 {
   "compilerOptions": {
-    "target": "ES2020",
+    "target": "ES2022",
     "useDefineForClassFields": true,
-    "lib": ["ES2020", "DOM"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
 
@@ -18,7 +18,13 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "paths": {
+      "@deepseek-ai/dsh-client-ui-primitives": ["./src/views/research/dsh-bridge/stubs-primitives.tsx"],
+      "@deepseek-ai/dsh-util-workspace-path": ["./src/views/research/dsh-bridge/stubs-workspace.ts"],
+      "simple-icons": ["./src/views/research/dsh-bridge/stubs-simple-icons.ts"],
+      "diff": ["./src/views/research/dsh-bridge/stubs-diff.ts"]
+    }
   },
   "include": ["src"],
   "references": [{ "path": "./tsconfig.node.json" }]

@@ -138,6 +138,11 @@ pub struct PageQuestion {
     /// 控件来源：`native` / `aria` / `sibling` / `textarea` / `input` / `rich` / `code`
     #[serde(default)]
     pub source: String,
+    /// 题目所在的框架：空 = 主文档；非空 = 跨域 iframe 的完整 URL。
+    /// 写回与回读按它路由到对应框架执行（主控手眼 `frame_eval`，宿主特权
+    /// 跨域）。主文档识别恒为空；深挖合并的题块由发现它的框架 URL 标记。
+    #[serde(default)]
+    pub frame: String,
 }
 
 impl PageQuestion {
@@ -369,6 +374,8 @@ pub fn from_snapshot(url: &str, snap: &crate::site_generic::GenericSnapshot) -> 
                     block.confidence.clone()
                 },
                 source: block.source.clone(),
+                // 主文档识别：题目不在任何子框架里
+                frame: String::new(),
             }
         })
         .collect();

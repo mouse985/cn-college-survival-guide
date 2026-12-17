@@ -1,0 +1,23 @@
+# [qingqian] vendored from codex-rs/utils/absolute-path：workspace 引用改具体版本
+[package]
+edition = "2024"
+name = "codex-utils-absolute-path"
+version = "0.1.0"
+
+[dependencies]
+dirs = "6"
+dunce = "1.0.4"
+schemars = "0.8.22"
+serde = { version = "1", features = ["derive"] }
+ts-rs = { version = "11", features = [
+    "serde-json-impl",
+    "no-serde-warnings",
+] }
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
+serde_json = "1.0.157"
+tempfile = "3.23.0"
+
+[lib]
+doctest = false

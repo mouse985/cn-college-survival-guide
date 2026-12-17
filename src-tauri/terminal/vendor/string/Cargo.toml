@@ -1,0 +1,16 @@
+# [qingqian] vendored from codex-rs/utils/string
+[package]
+edition = "2024"
+name = "codex-utils-string"
+version = "0.1.0"
+
+[dependencies]
+regex-lite = "0.1.8"
+serde = "1"
+serde_json = "1.0.157"
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
+
+[lib]
+doctest = false

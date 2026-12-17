@@ -1,0 +1,17 @@
+# [qingqian] 占位 crate：codex-network-proxy 未 vendor（原 crate 3.9 万行，rama/AWS MITM 代理栈）。
+# 青签不启用受管网络代理，network 字段恒为 None（与 Codex 未配置代理时行为一致）。
+# 本 crate 只保留 sandboxing/exec 数据流中出现的类型形状与方法签名。
+[package]
+edition = "2024"
+name = "codex-network-proxy"
+version = "0.1.0"
+
+[lib]
+name = "codex_network_proxy"
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+anyhow = "1"
+codex-utils-absolute-path = { path = "../absolute-path" }
+serde = { version = "1", features = ["derive"] }

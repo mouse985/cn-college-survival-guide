@@ -42,14 +42,9 @@ impl SessionKeys {
     }
 }
 
-fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Store(format!("取应用数据目录失败: {e}")))?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AppError::Store(format!("创建 {} 失败: {e}", dir.display())))?;
-    Ok(dir)
+fn data_dir(_app: &tauri::AppHandle) -> Result<PathBuf> {
+    // 会话密钥是设备级的，归共享区
+    crate::paths::shared()
 }
 
 fn path_of(app: &tauri::AppHandle) -> Result<PathBuf> {

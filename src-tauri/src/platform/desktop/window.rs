@@ -4,25 +4,16 @@
 
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::webview::PlatformWebview;
+use tauri::{AppHandle, Manager, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
 use crate::error::{AppError, Result};
-use crate::platform::DESKTOP_UA;
 
-use super::adblock::install_ad_block;
 use super::geo::{mock_geo_script, mock_geo_update_script};
-use super::nav::install_navigation_guard;
-use super::page::{watch_page_marks, PAGE_GUARD};
-use super::scripts::{
-    BROWSER_BAR_JS, DESKTOP_UA_JS, INJECT_BOOT_JS, INJECT_BUTTON_JS,
-};
-
-pub const CERT_WINDOW: &str = "platform-web-cert";
-pub const BROWSER_WINDOW: &str = "platform-web-browser";
+use super::scripts::INJECT_BUTTON_JS;
 
 /// 公告/协议链接用的独立浏览窗口（无工具栏）
 pub const BROWSE_WINDOW: &str = "platform-web-browse";
-pub(super) const INJECTED_WINDOWS: &[&str] = &[CERT_WINDOW, BROWSER_WINDOW];
 
 /// 清掉 WebView2 的磁盘缓存（图片、样式、脚本），保留 Cookie 与本地存储
 ///
@@ -101,216 +92,34 @@ pub(super) fn clear_disk_cache(window: &WebviewWindow, account: &str) {
     }
 }
 
-/// 导航前的「拉取进度」面板
+/// 浏览器身份的归属
 ///
-/// 它的作用不是装饰，而是**提供证据**：缓存到底有没有被清掉、图片到底有没有
-/// 重新走网络，只看日志说不清（日志只能说「我发了清理指令」）。这里用
-/// Resource Timing 区分两种加载：
-///
-/// - `transferSize > 0`：确实是本次从网络取回的；
-/// - `transferSize === 0` 且有 `decodedBodySize`：命中内存/磁盘缓存，没走网络。
-///
-/// 面板直接把这些数字显示在页面上，谁打开页面都能看到，不用去翻日志。
-pub(super) fn cache_banner_js(account: &str) -> String {
-    let who: String = account
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    format!(
-        r#"(() => {{
-  if (window.__qqCacheBanner) return;
-  window.__qqCacheBanner = true;
-
-  const WHO = {who:?};
-  const stat = () => {{
-    let net = 0, cached = 0, bytes = 0, imgs = 0, imgNet = 0;
-    let list = [];
-    try {{ list = performance.getEntriesByType("resource") || []; }} catch (e) {{}}
-    for (const e of list) {{
-      const size = e.transferSize || 0;
-      const isImg = (e.initiatorType === "img") || /\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(e.name || "");
-      if (isImg) imgs++;
-      if (size > 0) {{ net++; bytes += size; if (isImg) imgNet++; }}
-      else if ((e.decodedBodySize || 0) > 0) {{ cached++; }}
-    }}
-    return {{ net, cached, bytes, imgs, imgNet }};
-  }};
-  const mb = (n) => (n / 1048576).toFixed(n > 1048576 ? 1 : 2) + " MB";
-
-  const paint = (el) => {{
-    const s = stat();
-    const line1 = WHO ? "青签 · 账号 " + WHO + "：正在重新拉取页面资源" : "青签：正在重新拉取页面资源";
-    el.textContent = line1 + " · 网络 " + s.net + " 项（" + mb(s.bytes) + "） · 缓存命中 " + s.cached + " 项";
-  }};
-
-  const show = () => {{
-    if (!document.body) return;
-    const el = document.createElement("div");
-    el.style.cssText = "position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:2147483647;padding:6px 14px;border-radius:999px;background:rgba(20,20,20,.86);color:#fff;font:13px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.25);pointer-events:none;transition:opacity .3s;white-space:nowrap";
-    paint(el);
-    document.body.appendChild(el);
-    const timer = setInterval(() => paint(el), 300);
-    // load 之后再稳 1.2 秒，把最终数字亮出来，然后淡出
-    const finish = (delay) => setTimeout(() => {{
-      clearInterval(timer);
-      const s = stat();
-      el.textContent = (WHO ? "账号 " + WHO + " · " : "") +
-        "已重拉 " + s.net + " 项（" + mb(s.bytes) + "），图片走网络 " + s.imgNet + "/" + s.imgs + " 张";
-      setTimeout(() => {{ el.style.opacity = "0"; setTimeout(() => el.remove(), 350); }}, delay);
-    }}, 200);
-    if (document.readyState === "complete") finish(1200);
-    else addEventListener("load", () => finish(1200), {{ once: true }});
-    // 页面迟迟不 load（长连接/大图）也不能一直挂着：15 秒强制收尾
-    setTimeout(() => finish(0), 15000);
-  }};
-
-  if (document.body) show();
-  else addEventListener("DOMContentLoaded", show, {{ once: true }});
-}})();"#
-    )
+/// 一个窗口用哪份浏览器身份，决定它读到的 cookie / localStorage / 缓存。
+#[derive(Clone, Copy)]
+pub(super) enum Profile<'a> {
+    /// 短时窗口：可丢弃的临时身份，凭据靠进页前注入（学习通的验证码用）
+    Scratch(&'a str),
+    /// 青签账号级的自由浏览器：已登录用账号目录，未登录退化为无痕
+    Account,
+    /// 无痕：未登录青签时用，退出即丢弃（下次启动清空）
+    Incognito(&'a str),
 }
 
-pub(super) fn build_injected_window(
-    app: &AppHandle,
-    label: &str,
-    title: &str,
-    width: f64,
-    height: f64,
-    with_bar: bool,
-    with_geolocation: bool,
-    with_guard: bool,
-    spoof_ua: bool,
-    account: &str,
-    // 开着就意味着这个窗口要接管腾讯视频播放页：注入 hls.js 与覆盖层，
-    // 并把播放地址指向本机回环代理（解析与分片下载都在 Rust 侧做，见 crate::txvip）
-    txvip_port: Option<u16>,
-) -> Result<WebviewWindow> {
-    if let Some(old) = app.get_webview_window(label) {
-        let _ = old.close();
-        // 关窗是异步的：紧接着在主线程上重建同 label 的 webview，会撞上
-        // `a webview with label ... already exists`（入口 7 在浏览器窗口已经
-        // 开着的时候点「进入答题」就是这么炸的）。这里等它真的消失，
-        // 实在等不到就复用现成的窗口——导航由调用方完成。
-        let deadline = Instant::now() + Duration::from_millis(1500);
-        while app.get_webview_window(label).is_some() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if let Some(kept) = app.get_webview_window(label) {
-            crate::diag::log("web", &format!("{label} 重建超时，复用现有窗口"));
-            return Ok(kept);
-        }
-    }
-    let geo = if with_geolocation {
-        Some(mock_geo_script(app))
-    } else {
-        None
-    };
-    let page_app = app.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    // run_on_main_thread 的闭包要求 'static：account 是借用，先转成 String 再捕获
-    let account = account.to_string();
-    let app2 = app.clone();
-    let label2 = label.to_string();
-    let title = title.to_string();
-    let nav_app = app.clone();
-    let nav_label = label.to_string();
-    app.run_on_main_thread(move || {
-        let blank = "about:blank".parse().unwrap();
-        // 防失焦守卫只给认证/考试窗口：它会摘掉页面的 visibilitychange / blur，
-        // 并且每 800ms 遍历一遍全部监听器。普通浏览（尤其是视频页）不需要这层，
-        // 装上反而会让播放器收不到可见性事件、页面事件注册也一直走代理函数。
-        let boot = if with_guard {
-            INJECT_BOOT_JS.to_string()
-        } else {
-            format!("window.__qqNoGuard = true;\n{INJECT_BOOT_JS}")
+impl Profile<'_> {
+    /// 身份目录；需要时创建
+    fn dir(&self) -> Result<std::path::PathBuf> {
+        let dir = match self {
+            Profile::Scratch(purpose) => crate::paths::webview_scratch(purpose)?,
+            Profile::Account => match crate::paths::current_account_opt()? {
+                Some(id) => crate::paths::browser_profile(id)?,
+                None => crate::paths::incognito()?,
+            },
+            Profile::Incognito(tag) => crate::paths::incognito()?.join(tag),
         };
-        let mut builder = WebviewWindowBuilder::new(&app2, label2, WebviewUrl::External(blank))
-            .title(title)
-            .inner_size(width, height)
-            .on_new_window(move |url, _features| {
-                if PAGE_GUARD.load(std::sync::atomic::Ordering::SeqCst) {
-                    crate::diag::log("web", "答题中，忽略新窗口跳转");
-                    return tauri::webview::NewWindowResponse::Deny;
-                }
-                if let Some(window) = nav_app.get_webview_window(&nav_label) {
-                    let _ = window.navigate(url);
-                }
-                tauri::webview::NewWindowResponse::Deny
-            });
-        // 伪装 UA 只给认证/考试窗口。内置浏览器保留 WebView2 真实的 Edg/157：
-        // 只改 UA 字符串并不会同步改 HTTP 的 Sec-CH-UA 客户端提示，服务端会同时
-        // 看到「Chrome/131」和「Edge/157」两套身份，视频站据此拒绝签发播放地址；
-        // 脚本里再替换 navigator.userAgentData 还会把 getHighEntropyValues 弄丢。
-        if spoof_ua {
-            builder = builder
-                .user_agent(DESKTOP_UA)
-                .initialization_script(DESKTOP_UA_JS);
-        }
-        builder = builder.initialization_script(boot);
-        let log_account = account.clone();
-        let has_geo = geo.is_some();
-        if let Some(script) = geo {
-            builder = builder.initialization_script(script);
-        }
-        let load_app = page_app.clone();
-        // 一个窗口只能挂一个 page_load 回调：定位刷新、日志、视频直通兜底注入都在
-        // 这里合并，分开设会互相覆盖（后设的把先设的顶掉）。
-        builder = builder.on_page_load(move |window, payload| {
-            if payload.event() != tauri::webview::PageLoadEvent::Finished {
-                return;
-            }
-            if has_geo {
-                let _ = window.eval(&mock_geo_update_script(&load_app));
-            }
-            if !log_account.is_empty() {
-                crate::diag::log(
-                    "web",
-                    &format!("账号 {log_account}：页面加载完成，首屏资源已重新拉取"),
-                );
-            }
-            // 视频直通兜底：内置浏览器也可能从地址栏、站内跳转、browse() 落到视频页，
-            // 那些路径没注册 initialization_script。脚本自带
-            // `if (window.__txvipBoot) return` 守卫，重复执行无害。
-            if let Some(port) = txvip_port {
-                if crate::txvip::should_handle(payload.url().as_str()) {
-                    let (hls_js, ui_js) = crate::txvip::init_scripts(port);
-                    if window.eval(hls_js).is_ok() {
-                        let _ = window.eval(&ui_js);
-                    }
-                }
-            }
-        });
-        if let Some(face) = crate::facecam::init_script(&app2, &account) {
-            // 必须覆盖所有 frame：部分设备上刷脸弹窗跑在子 frame 里，
-            // 只注入主 frame 时子 frame 仍会去要真摄像头
-            builder = builder.initialization_script_for_all_frames(face);
-        }
-        if !account.is_empty() {
-            builder = builder.initialization_script(cache_banner_js(&account));
-        }
-        if with_bar {
-            builder = builder.initialization_script(BROWSER_BAR_JS);
-        }
-        if let Some(port) = txvip_port {
-            // hls.min.js 必须先注册：UI 脚本在它的下一个 initialization_script 里
-            // 直接取 window.Hls。两者都在 document_start 执行，早于页面自己的脚本
-            let (hls_js, ui_js) = crate::txvip::init_scripts(port);
-            builder = builder
-                .initialization_script(hls_js)
-                .initialization_script(ui_js);
-        }
-        let built = builder.build();
-        let _ = tx.send(built.map_err(|e| e.to_string()));
-    })
-    .map_err(|e| AppError::Platform(format!("创建网页窗口失败: {e}")))?;
-    let window = rx
-        .recv()
-        .map_err(|e| AppError::Platform(format!("读取网页窗口结果失败: {e}")))?
-        .map_err(|e| AppError::Platform(format!("创建网页窗口失败: {e}")))?;
-    install_ad_block(&window)?;
-    install_navigation_guard(&window)?;
-    watch_page_marks(app.clone());
-    Ok(window)
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::Platform(format!("创建浏览器身份目录失败: {e}")))?;
+        Ok(dir)
+    }
 }
 
 pub(super) fn build_window(
@@ -318,7 +127,10 @@ pub(super) fn build_window(
     label: &str,
     with_done_button: bool,
     with_geolocation: bool,
+    profile: Profile,
+    extra_init: Option<String>,
 ) -> Result<WebviewWindow> {
+    let profile_dir = profile.dir()?;
     if let Some(old) = app.get_webview_window(label) {
         let _ = old.close();
         // 关窗是异步的：紧接着在主线程上重建同 label 的 webview，会撞上
@@ -345,11 +157,17 @@ pub(super) fn build_window(
     let label2 = label.to_string();
     let nav_app = app.clone();
     let nav_label = label.to_string();
+    let cap_label = label.to_string();
     app.run_on_main_thread(move || {
         let blank = "about:blank".parse().unwrap();
         let mut builder = WebviewWindowBuilder::new(&app2, label2, WebviewUrl::External(blank))
             .title("青签 · 网页")
             .inner_size(480.0, 840.0)
+            // 同上：这份窗口也用自己的浏览器身份，不碰共享存储
+            .data_directory(profile_dir.clone())
+            // 独立身份目录 = 独立 WebView2 环境 = 独立浏览器进程：调试端口必须
+            // 各自声明，端口 0 = 系统分配，实际端口写在该目录 DevToolsActivePort。
+            .additional_browser_args(&crate::platform::browser_args_with_debug_port(0))
             .on_new_window(move |url, _features| {
                 if let Some(window) = nav_app.get_webview_window(&nav_label) {
                     let _ = window.navigate(url);
@@ -387,6 +205,9 @@ pub(super) fn build_window(
             // 同上：入口 6 的浏览器窗口/登录窗口也可能承载刷脸弹窗，子 frame 一起注入
             builder = builder.initialization_script_for_all_frames(face);
         }
+        if let Some(js) = extra_init {
+            builder = builder.initialization_script(js);
+        }
         let built = builder.build();
         let _ = tx.send(built.map_err(|e| e.to_string()));
     })
@@ -394,6 +215,17 @@ pub(super) fn build_window(
     rx.recv()
         .map_err(|e| AppError::Platform(format!("读取网页窗口结果失败: {e}")))?
         .map_err(|e| AppError::Platform(format!("创建网页窗口失败: {e}")))
+        .map(|built| {
+            let watch_app = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("q-page-cap".into())
+                .spawn(move || {
+                    if let Some(wv) = watch_app.get_webview(&cap_label) {
+                        crate::capture::attach(&wv, &cap_label);
+                    }
+                });
+            built
+        })
 }
 
 pub(super) fn window_alive(app: &AppHandle, label: &str) -> bool {
@@ -412,7 +244,30 @@ pub(super) fn format_cookies(list: &[tauri::webview::cookie::Cookie<'static>]) -
         .join("; ")
 }
 
-pub(super) fn inject_cookies(window: &WebviewWindow, url: &str, cookies: &str) -> Result<()> {
+/// 能把 WebView2 的 COM 控制器交给回调的对象：顶层窗口与多标签里的子 webview 都行。
+pub(super) trait RawWebview {
+    fn with_platform_webview(&self, f: Box<dyn FnOnce(PlatformWebview) + Send>) -> Result<()>;
+}
+
+impl RawWebview for WebviewWindow {
+    fn with_platform_webview(&self, f: Box<dyn FnOnce(PlatformWebview) + Send>) -> Result<()> {
+        self.with_webview(f)
+            .map_err(|e| AppError::Platform(format!("网页窗口不可用: {e}")))
+    }
+}
+
+impl RawWebview for Webview<Wry> {
+    fn with_platform_webview(&self, f: Box<dyn FnOnce(PlatformWebview) + Send>) -> Result<()> {
+        self.with_webview(f)
+            .map_err(|e| AppError::Platform(format!("网页标签不可用: {e}")))
+    }
+}
+
+pub(super) fn inject_cookies<H: RawWebview + ?Sized>(
+    webview: &H,
+    url: &str,
+    cookies: &str,
+) -> Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
     use windows::core::Interface;
 
@@ -424,10 +279,16 @@ pub(super) fn inject_cookies(window: &WebviewWindow, url: &str, cookies: &str) -
         .to_string();
     let domain = if host.contains("chaoxing.com") {
         ".chaoxing.com".to_string()
+    } else if host.ends_with("rencaiya.vip") {
+        // 人才呀人工登录写下的是 `.rencaiya.vip` 域级 token（覆盖 sso/ims 等
+        // 全部子域）。只写 ims 主机级 cookie 时，页面启动后会被打回
+        // sso.rencaiya.vip 登录页，所以这里按站点真实的 cookie 形状写
+        ".rencaiya.vip".to_string()
     } else {
         host
     };
     let secure = url.starts_with("https://");
+    use webview2_com::take_pwstr;
 
     let pairs: Vec<(String, String)> = cookies
         .split(';')
@@ -445,19 +306,57 @@ pub(super) fn inject_cookies(window: &WebviewWindow, url: &str, cookies: &str) -
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
-    window
-        .with_webview(move |wv| {
+    let url_owned = url.to_string();
+    webview.with_platform_webview(Box::new(move |wv| {
             let result = (|| -> std::result::Result<(), String> {
                 let core = unsafe { wv.controller().CoreWebView2() }.map_err(|e| e.to_string())?;
                 let core2 = core
                     .cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2>()
                     .map_err(|e| e.to_string())?;
                 let manager = unsafe { core2.CookieManager() }.map_err(|e| e.to_string())?;
+                let uri = windows::core::HSTRING::from(url_owned.as_str());
+                // 先删后写，而且删除必须走"枚举 + 逐颗删"：同名 cookie 可能
+                // 以不同 domain 属性共存（host-only 与 .rencaiya.vip 域级），
+                // AddOrUpdateCookie 只更新同域属性的那颗，DeleteCookies 实测
+                // 删不到域级持久 cookie——两颗并存时站点读到旧账号（实测：
+                // 注入 92568 的 token，站点仍显示 92617，因为旧域级 cookie
+                // 还活着）。GetCookies 按 cookie 匹配规则把域级的也带出来，
+                // 在完成回调里逐颗 DeleteCookie，快照里没有新写入的那颗，
+                // 时序上不会误删。
+                let names: Vec<String> = pairs.iter().map(|(n, _)| n.clone()).collect();
+                let manager_for_delete = manager.clone();
+                let handler =
+                    webview2_com::GetCookiesCompletedHandler::create(Box::new(
+                        move |hr, list| {
+                            if hr.is_err() {
+                                return Ok(());
+                            }
+                            let Some(list) = list else { return Ok(()) };
+                            let mut count = 0u32;
+                            unsafe { list.Count(&mut count) }.ok();
+                            for i in 0..count {
+                                let Ok(cookie) = (unsafe { list.GetValueAtIndex(i) }) else {
+                                    continue;
+                                };
+                                let mut pw = windows::core::PWSTR::null();
+                                if unsafe { cookie.Name(&mut pw) }.is_err() {
+                                    continue;
+                                }
+                                let cname = take_pwstr(pw);
+                                if names.iter().any(|n| n == &cname) {
+                                    unsafe { manager_for_delete.DeleteCookie(&cookie) }.ok();
+                                }
+                            }
+                            Ok(())
+                        },
+                    ));
+                unsafe { manager.GetCookies(&uri, &handler) }.map_err(|e| e.to_string())?;
                 for (name, value) in pairs {
                     let name = windows::core::HSTRING::from(name.as_str());
                     let value = windows::core::HSTRING::from(value.as_str());
                     let domain = windows::core::HSTRING::from(domain.as_str());
                     let path = windows::core::HSTRING::from("/");
+                    unsafe { manager.DeleteCookies(&uri, &name) }.ok();
                     let cookie = unsafe { manager.CreateCookie(&name, &value, &domain, &path) }
                         .map_err(|e| e.to_string())?;
                     unsafe {
@@ -472,8 +371,7 @@ pub(super) fn inject_cookies(window: &WebviewWindow, url: &str, cookies: &str) -
                 Ok(())
             })();
             let _ = tx.send(result);
-        })
-        .map_err(|e| AppError::Platform(format!("写入登录信息失败: {e}")))?;
+        }))?;
 
     rx.recv()
         .map_err(|e| AppError::Platform(format!("读取登录信息结果失败: {e}")))?

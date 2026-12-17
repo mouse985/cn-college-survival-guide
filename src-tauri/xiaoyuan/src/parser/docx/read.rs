@@ -566,7 +566,7 @@ fn is_on(node: &XNode) -> bool {
     }
 }
 
-fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
+pub(crate) fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
     if value.eq_ignore_ascii_case("auto") {
         return Some([0, 0, 0]);
     }

@@ -7,4 +7,7 @@
     <string name="platform_web_back">"返回"</string>
     <string name="platform_web_refresh">"刷新"</string>
     <string name="platform_web_close">"关闭"</string>
+    <!-- 防广告无障碍服务：系统设置页展示的名称与用途 -->
+    <string name="ad_guard_service_label">"青签防广告"</string>
+    <string name="ad_guard_service_desc">"识别其他应用的开屏广告页面并代替你点击「跳过」；只在本机判断，不截屏、不上传、不记录屏幕文字。"</string>
 </resources>

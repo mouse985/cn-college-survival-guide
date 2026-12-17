@@ -25,6 +25,9 @@ const BOTTOM_PADDING: u32 = 24;
 /// 无头浏览器单次渲染的超时
 const RENDER_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// 无头浏览器渲染时给页面留的脚本执行/资源加载时间（毫秒）
+const RENDER_SETTLE_MS: u32 = 3000;
+
 #[derive(Debug, serde::Serialize)]
 pub struct PngReport {
     /// 产物绝对路径，提交环节据此上传
@@ -74,8 +77,13 @@ pub fn save_png(data_url: &str, out: &Path) -> Result<PngReport> {
 /// 不静默降级：找不到浏览器、渲染超时、内容超过高度上限，全部直接报错。
 /// 裁切从底部往上找第一行非白像素，少裁会留下大片白边，多裁会切到正文。
 #[cfg(not(target_os = "android"))]
-pub fn render_html(html: &str, out: &Path, width: u32) -> Result<PngReport> {
-    let (image, work) = render_raw(html, out, width)?;
+pub fn render_html(
+    html: &str,
+    base_dir: Option<&Path>,
+    out: &Path,
+    width: u32,
+) -> Result<PngReport> {
+    let (image, work) = render_raw(PageSource::Html { html, base_dir }, out, width)?;
     let (w, h) = image.dimensions();
     // 从底部往上找第一行有内容的像素
     let mut last = 0u32;
@@ -109,6 +117,7 @@ pub fn render_html(html: &str, out: &Path, width: u32) -> Result<PngReport> {
 #[cfg(not(target_os = "android"))]
 pub fn render_html_pages(
     html: &str,
+    base_dir: Option<&Path>,
     out: &Path,
     width: u32,
     page_height: u32,
@@ -116,23 +125,49 @@ pub fn render_html_pages(
     if page_height == 0 {
         return Err(AppError::Io("分页截图的分页高度不能为 0".into()));
     }
-    let (image, work) = render_raw(html, out, width)?;
+    let (image, work) = render_raw(PageSource::Html { html, base_dir }, out, width)?;
+    let reports = paginate(&image, out, page_height)?;
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(reports)
+}
+
+/// 直接加载工作区里的真实页面文件渲染再分页，页面里的相对资源按该文件所在目录解析
+#[cfg(not(target_os = "android"))]
+pub fn render_file_pages(
+    page: &Path,
+    out: &Path,
+    width: u32,
+    page_height: u32,
+) -> Result<Vec<PngReport>> {
+    if page_height == 0 {
+        return Err(AppError::Io("分页截图的分页高度不能为 0".into()));
+    }
+    if !page.is_file() {
+        return Err(AppError::Io(format!("页面文件不存在：{}", page.display())));
+    }
+    let (image, work) = render_raw(PageSource::File(page), out, width)?;
+    let reports = paginate(&image, out, page_height)?;
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(reports)
+}
+
+#[cfg(not(target_os = "android"))]
+fn paginate(image: &image::RgbaImage, out: &Path, page_height: u32) -> Result<Vec<PngReport>> {
     // 先按内容裁掉底部空白再分页，否则最后一页会带一大截空背景
-    let h = content_bottom(&image) + 1 + BOTTOM_PADDING;
+    let h = content_bottom(image) + 1 + BOTTOM_PADDING;
     let h = h.min(image.height());
     let mut reports = Vec::new();
     let mut top = 0u32;
     while top < h {
         let mut end = (top + page_height).min(h);
         if end < h {
-            end = snap_to_blank_row(&image, end, top + page_height / 3);
+            end = snap_to_blank_row(image, end, top + page_height / 3);
         }
-        let part = image::imageops::crop_imm(&image, 0, top, image.width(), end - top).to_image();
+        let part = image::imageops::crop_imm(image, 0, top, image.width(), end - top).to_image();
         let path = page_path(out, reports.len() + 1);
         reports.push(save_page(&part, &path)?);
         top = end;
     }
-    let _ = std::fs::remove_dir_all(&work);
     Ok(reports)
 }
 
@@ -195,10 +230,19 @@ fn save_page(image: &image::RgbaImage, out: &Path) -> Result<PngReport> {
     })
 }
 
+#[cfg(not(target_os = "android"))]
+enum PageSource<'a> {
+    Html {
+        html: &'a str,
+        base_dir: Option<&'a Path>,
+    },
+    File(&'a Path),
+}
+
 /// 起无头浏览器渲染整页，返回解码后的位图与临时目录（调用方负责清理）
 #[cfg(not(target_os = "android"))]
 fn render_raw(
-    html: &str,
+    source: PageSource<'_>,
     out: &Path,
     width: u32,
 ) -> Result<(image::RgbaImage, std::path::PathBuf)> {
@@ -216,15 +260,26 @@ fn render_raw(
     let work = dir.join(format!("render-{}", crate::store::now_unix()));
     std::fs::create_dir_all(&work)
         .map_err(|e| AppError::Io(format!("创建 {} 失败: {e}", work.display())))?;
-    let page = work.join("page.html");
     let raw = work.join("raw.png");
-    std::fs::write(
-        &page,
-        format!("<!doctype html><meta charset=\"utf-8\">{html}"),
-    )
-    .map_err(|e| AppError::Io(format!("写临时 HTML 失败: {e}")))?;
-
-    let url = format!("file:///{}", page.display().to_string().replace('\\', "/"));
+    let url = match source {
+        PageSource::Html { html, base_dir } => {
+            let page = work.join("page.html");
+            let base = match base_dir {
+                Some(base_dir) => format!(
+                    "<base href=\"{}\">",
+                    file_url(base_dir, true).replace('&', "&amp;").replace('"', "&quot;")
+                ),
+                None => String::new(),
+            };
+            std::fs::write(
+                &page,
+                format!("<!doctype html><meta charset=\"utf-8\">{base}{html}"),
+            )
+            .map_err(|e| AppError::Io(format!("写临时 HTML 失败: {e}")))?;
+            file_url(&page, false)
+        }
+        PageSource::File(page) => file_url(page, false),
+    };
     let mut child = Command::new(&browser)
         .arg("--headless=new")
         .arg("--disable-gpu")
@@ -234,6 +289,7 @@ fn render_raw(
             work.join("profile").display()
         ))
         .arg(format!("--window-size={width},{RENDER_MAX_HEIGHT}"))
+        .arg(format!("--virtual-time-budget={RENDER_SETTLE_MS}"))
         .arg(format!("--screenshot={}", raw.display()))
         .arg(url)
         .stdout(Stdio::null())
@@ -288,6 +344,15 @@ fn render_raw(
         .map_err(|e| AppError::Io(format!("读取截图失败: {e}")))?
         .to_rgba8();
     Ok((image, work))
+}
+
+#[cfg(not(target_os = "android"))]
+fn file_url(path: &Path, dir_url: bool) -> String {
+    let mut text = path.display().to_string().replace('\\', "/");
+    if dir_url && !text.ends_with('/') {
+        text.push('/');
+    }
+    format!("file:///{text}")
 }
 
 /// 找本机可用的无头浏览器

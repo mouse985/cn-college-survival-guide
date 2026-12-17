@@ -15,6 +15,60 @@ pub const OVERLAP: f64 = 0.5;          // 行 bbox 被选区覆盖多少算「�
 /// 兜底墨色：解析不到原文文字颜色时统一用黑色。
 pub const INK_BLACK: [u8; 3] = [0, 0, 0];
 
+/// 把栅格采样出的文字颜色规范化成「钢笔墨水色」。
+///
+/// 采样只能可靠回答「色相」：抗锯齿把黑字冲成灰（最暗像素也有 150 左右）、
+/// 把彩字冲淡（红字采成粉红），明度与饱和度全被纸色稀释。因此低饱和
+/// （灰阶）一律归纯黑；彩色保色相、饱和度 ≥0.75、明度压进 0.35~0.68。
+/// 只服务 PDF 输入与 docx 对不齐行的兜底采样；docx 主路径直读 w:color
+/// 原色，不过这里。
+pub fn to_pen_ink(rgb: [u8; 3]) -> [u8; 3] {
+    let max = rgb.iter().max().copied().unwrap_or(0) as f32;
+    let min = rgb.iter().min().copied().unwrap_or(0) as f32;
+    if max <= 0.0 {
+        return INK_BLACK;
+    }
+    let value = max / 255.0;
+    let saturation = (max - min) / max;
+    // 灰阶（含被抗锯齿冲淡的黑字、灰字、深浅墨）统一归黑：色相无意义
+    if saturation < 0.22 {
+        return INK_BLACK;
+    }
+
+    let delta = max - min;
+    let hue = if (max - rgb[0] as f32).abs() < f32::EPSILON {
+        ((rgb[1] as f32 - rgb[2] as f32) / delta).rem_euclid(6.0)
+    } else if (max - rgb[1] as f32).abs() < f32::EPSILON {
+        (rgb[2] as f32 - rgb[0] as f32) / delta + 2.0
+    } else {
+        (rgb[0] as f32 - rgb[1] as f32) / delta + 4.0
+    };
+
+    let (r, g, b) = hsv_to_rgb(hue * 60.0 / 360.0, saturation.max(0.75), value.clamp(0.35, 0.68));
+    [r, g, b]
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let sextant = (h * 6.0).floor() as i32;
+    let fraction = h * 6.0 - sextant as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - fraction * s);
+    let t = v * (1.0 - (1.0 - fraction) * s);
+    let (r, g, b) = match sextant.rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    (
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RectPt {
     pub x0: f32,

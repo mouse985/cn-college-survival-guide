@@ -1,0 +1,23 @@
+# [qingqian] vendored from codex-rs/apply-patch（去掉命令行自举与 tree-sitter 入口）
+[package]
+edition = "2024"
+name = "codex-apply-patch"
+version = "0.1.0"
+
+[dependencies]
+anyhow = "1"
+codex-file-system = { path = "../file-system" }
+codex-utils-absolute-path = { path = "../absolute-path" }
+codex-utils-path-uri = { path = "../path-uri" }
+similar = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lib]
+name = "codex_apply_patch"
+path = "src/lib.rs"
+doctest = false
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
+tempfile = "3"

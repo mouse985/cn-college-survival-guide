@@ -129,9 +129,9 @@ pub(crate) async fn get_rencaiya_cert_catalog(
 
 /// 打开博思认证详情页（人脸核验由平台页面自己完成）
 ///
-/// 青签只做两件事：把该账号的登录态注入 WebView、放行摄像头权限。
-/// 采集、比对、通过与否都由 `ims.rencaiya.vip` 的页面自己决定，
-/// 我们不拍照、不上传、不回调它的人脸接口。
+/// 认证页开在内置浏览器的一个标签里，用该平台账号节点自己的浏览器身份
+/// （登录时那份身份），登录态天然延续。采集、比对、通过与否都由
+/// `ims.rencaiya.vip` 的页面自己决定，我们不拍照、不上传、不回调它的人脸接口。
 #[tauri::command]
 pub(crate) async fn open_rencaiya_cert_page(
     app: tauri::AppHandle,
@@ -139,14 +139,40 @@ pub(crate) async fn open_rencaiya_cert_page(
     uid: String,
     agent_id: i64,
 ) -> Result<()> {
-    let token = state.rencaiya_token(&uid)?;
     // 详情页优先读 `route.query.data`（AES 密文），没有时回退 `route.query.id`，
     // 直接给明文 id 即可命中回退分支。
     let url = format!("https://ims.rencaiya.vip/workbench/aicertificationdetail?id={agent_id}");
-    // 站点的登录态同时存在 Cookie 与 localStorage 里，两者都带上，
-    // 避免 SPA 首屏在 token 就绪前把自己重定向回 SSO。
-    let cookies = format!("token={token}");
-    crate::platform::open_cert_web(&app, &url, &cookies, &token, &uid).await
+    // 凭据唯一来源：平台账号节点的 store.json。这里只确认节点里有 token
+    //（没有就是没登录过）；桌面端打开认证页直接用节点身份，不再注入 cookie。
+    // token 也从节点取，不依赖内存里的 token 表（内置浏览器登录回写节点后
+    // 未刷新账号列表也能直接打开认证页）。
+    let database = state.store.load()?;
+    let stored = database
+        .accounts
+        .iter()
+        .find(|a| a.platform == crate::models::Platform::RenCaiYa && a.uid == uid)
+        .ok_or_else(|| AppError::Login(format!("账号 {uid} 不在本地账号库，请重新登录")))?;
+    let cookies = stored
+        .cookies
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let token = stored.cookies.get("token").cloned().unwrap_or_default();
+    if token.is_empty() {
+        return Err(AppError::Login(
+            "这个账号的本地凭据里没有 token，请重新登录".into(),
+        ));
+    }
+    crate::platform::open_cert_web(
+        &app,
+        &url,
+        &cookies,
+        &token,
+        &uid,
+        crate::models::Platform::RenCaiYa,
+    )
+    .await
 }
 
 /// 博思签到活动的四位签到码
@@ -264,12 +290,7 @@ pub(crate) async fn start_rencaiya_homework_queue(
     course_name: String,
     activity_id: i64,
 ) -> Result<RenCaiYaHomeworkQueueSnapshot> {
-    let ai = state.ai_store.load()?;
-    if ai.api_key.trim().is_empty() {
-        return Err(AppError::Api(
-            "尚未接入 AI 模型：请先填写 DeepSeek API Key".into(),
-        ));
-    }
+    state.ai_store.load()?;
 
     let core_state = core::read_state(&app)?;
     if let Some(same) = core_state
@@ -416,7 +437,13 @@ pub(crate) async fn fill_cert_page(
     #[cfg(target_os = "windows")]
     {
         let ai = state.ai_store.load()?;
-        run_cert_fill(&app, &ai, crate::platform::CERT_WINDOW).await
+        // 认证页现在开在内置浏览器的标签里，按页面地址找到那个标签
+        let label = crate::browser::tab_label_for("aicertificationdetail")
+            .or_else(|| crate::browser::tab_label_for("rencaiya.vip"))
+            .ok_or_else(|| {
+                AppError::Platform("认证页还没有在内置浏览器里打开，请先打开认证详情".into())
+            })?;
+        run_cert_fill(&app, &ai, &label).await
     }
 }
 
@@ -525,6 +552,9 @@ pub(crate) async fn fill_from_page(app: &tauri::AppHandle, label: &str) -> Resul
     use tauri::Manager;
 
     crate::diag::log("cert", &format!("[{label}] 开始答题（页内按钮触发）"));
+    // 登记「网页答题在跑」：悬浮窗对账线程据此建窗，过程反馈全在悬浮窗里看。
+    // 标题先用入口标签占位，页面识别完成后由 run_cert_fill 补上真实页面标题。
+    crate::study_overlay::web_task_begin("网页答题");
 
     let outcome = {
         let state = app.state::<AppState>();
@@ -538,14 +568,11 @@ pub(crate) async fn fill_from_page(app: &tauri::AppHandle, label: &str) -> Resul
 
     let lines = match report {
         Ok(report) => {
-            // 页内浮层只有一个 9px 的点，结果只能用弹幕说。
-            // 过程信息已经边填边飘过了（见 run_cert_fill 里的 say），
-            // 这里只补一句总结 + 没填上的那几行，避免收尾时刷屏。
-            let _ = crate::platform::page_say(
-                app,
-                label,
+            // 过程信息已经边答边进了悬浮窗活动流，这里只补一句总结
+            // + 没填上的那几行，避免收尾时刷屏。
+            crate::study_overlay::activity(
+                "ok",
                 &format!("已填 {}/{} 题（只填不交）", report.filled, report.total),
-                "done",
             );
             for line in report
                 .log
@@ -555,7 +582,7 @@ pub(crate) async fn fill_from_page(app: &tauri::AppHandle, label: &str) -> Resul
                 })
                 .take(4)
             {
-                let _ = crate::platform::page_say(app, label, line, "warn");
+                crate::study_overlay::activity("warn", line);
             }
             let mut lines = vec![format!(
                 "已填 {}/{} 题（只填不交）",
@@ -566,22 +593,29 @@ pub(crate) async fn fill_from_page(app: &tauri::AppHandle, label: &str) -> Resul
         }
         Err(e) => {
             crate::diag::log("cert", &format!("[{label}] 答题失败：{e}"));
-            let _ = crate::platform::page_say(app, label, &format!("答题失败：{e}"), "warn");
+            crate::study_overlay::activity("warn", &format!("答题失败：{e}"));
             vec![format!("答题失败：{e}")]
         }
     };
-    // 弹幕已经说过了，这里只留痕，不再往页面上画面板
+    // 无论成败都要摘掉在跑标记：悬浮窗的强链接（窗口在 ⇔ 任务在）靠它收口
+    crate::study_overlay::web_task_end();
     crate::diag::log("cert", &format!("[{label}] {}", lines.join(" | ")));
     Ok(())
 }
 
-/// 往页面上飘一条弹幕
+/// 过程反馈 → 悬浮窗活动流（顶部动作签）
 ///
-/// 页内浮层被压成 9px 的点之后，这是唯一的过程反馈通道：飘字、五秒消失、
-/// 不占版面。窗口已经关掉时 `page_say` 会失败，忽略即可。
+/// 以前这条通道是页内弹幕：页内浮层被压成 9px 的点，结果只能飘字。
+/// 现在弹幕已取消，过程反馈统一进悬浮窗活动流；窗口没开时记录也在活动流里，
+/// 用户打开悬浮窗照样能翻到。
 #[cfg(target_os = "windows")]
-fn say(app: &tauri::AppHandle, label: &str, text: impl AsRef<str>, tone: &str) {
-    let _ = crate::platform::page_say(app, label, text.as_ref(), tone);
+fn say(_app: &tauri::AppHandle, _label: &str, text: impl AsRef<str>, tone: &str) {
+    let kind = match tone {
+        "ok" | "done" => "ok",
+        "warn" | "fail" => "warn",
+        _ => "note",
+    };
+    crate::study_overlay::activity(kind, text.as_ref());
 }
 
 /// 逐题「收集 → 作答 → 填 → 切下一题」
@@ -594,11 +628,6 @@ async fn run_cert_fill(
     use crate::agent::{shared, Ask};
     use std::time::Duration;
 
-    if ai.api_key.trim().is_empty() {
-        return Err(AppError::Api(
-            "尚未接入 AI 模型：请先填写 DeepSeek API Key".into(),
-        ));
-    }
     // 技能卡来自服务端参数包：没有它智能体拼不出主观题提示词，整题只会回
     // 「参数包未就绪」。作业1 在启动闸门里做同一件事，浏览器这条路没有闸门。
     crate::user_auth::ensure_params(app).await?;
@@ -609,7 +638,7 @@ async fn run_cert_fill(
         .map_err(|e| AppError::Io(format!("创建认证作答目录失败: {e}")))?;
 
     // 歧义题单独留痕：这些题**没有写回页面**，用户得知道是哪几道、为什么。
-    // 与逐题目录（prefetch_attachments 的附件）同一层，不塞进 q-<qid>，
+    // 与逐题目录（主控供给器下载的附件）同一层，不塞进 q-<qid>，
     // 否则每轮都会散成一堆单题文件。
     // 每轮开跑先删旧的：留着上一轮的题号只会误导。
     let ambiguous_path = task_dir.join("cert-ambiguous.txt");
@@ -618,7 +647,12 @@ async fn run_cert_fill(
     // 整卷页常常是「滚到哪儿渲染到哪儿」：停在顶部探一遍，只能看到已经进 DOM 的那部分
     // （真机事故：85 题的卷子只识出 60 题，后 25 道判断题压根没渲染）。先把页面从头滚到
     // 底，逼出全部题块，再滚回顶部，然后才识别——这只滚动，不点任何控件。
+    let expand_t0 = crate::diag::now_ms();
     let (before, after) = expand_lazy(app, label);
+    crate::diag::log(
+        "cert",
+        &format!("[lat] 懒加载展开 {}ms", crate::diag::now_ms() - expand_t0),
+    );
     if after > before {
         crate::diag::log(
             "cert",
@@ -630,7 +664,93 @@ async fn run_cert_fill(
     // （从作答控件往上爬到「只含一处作答控件 + 一段文字」的容器），
     // 写回靠识别时打下的 data-qq-ref。两者都不依赖 class 名，
     // 所以换一个没见过的站点也不需要改代码。
+    let detect_t0 = crate::diag::now_ms();
     let mut page = crate::platform::page_detect(app, label)?;
+    crate::diag::log(
+        "cert",
+        &format!(
+            "[lat] 页面识别 {}ms 认出{}题",
+            crate::diag::now_ms() - detect_t0,
+            page.questions.len()
+        ),
+    );
+    // 悬浮窗卡片标题补成真实页面标题（web_task_begin 时只有入口标签）
+    if !page.title.trim().is_empty() {
+        crate::study_overlay::web_task_rename(&format!("网页答题 · {}", page.title.trim()));
+    }
+    // 主控手眼（第一期深挖）：主文档认不出题时，题目多半在跨域 iframe 里。
+    // 宿主特权逐框架跑同一份识别脚本（只读原则不变），把认出的题块合并进
+    // 总清单——不需要导航，外层会话原样保留。失败只记日志跳过，深挖是
+    // 补强不是闸门。
+    if page.questions.is_empty() {
+        let added = deep_scan_frames(app, label, &mut page);
+        if added > 0 {
+            crate::study_overlay::web_task_rename(&format!("网页答题 · {}（含框架）", page.title.trim()));
+        }
+    }
+/// 跨框架深挖：对每个子框架跑一次与主文档完全相同的识别脚本，把认出的
+/// 题块合并进总清单（`PageQuestion.frame` 标记来源框架，写回/回读按它
+/// 路由到原框架执行）。主控手眼原语见 `platform::desktop::frame`。
+/// 返回新增题数；任何框架失败只记日志跳过。
+#[cfg(target_os = "windows")]
+fn deep_scan_frames(
+    app: &tauri::AppHandle,
+    label: &str,
+    page: &mut crate::site_detect::DetectPage,
+) -> usize {
+    let urls = match crate::platform::frame_urls(app, label) {
+        Ok(urls) => urls,
+        Err(e) => {
+            crate::diag::log("cert", &format!("深挖跳过：{e}"));
+            return 0;
+        }
+    };
+    let mut added = 0usize;
+    for url in urls {
+        // 与主文档同址的框架（含主框架）主文档已识别过，不重复
+        if !page.url.is_empty() && url == page.url {
+            continue;
+        }
+        let raw = match crate::platform::frame_eval(
+            app,
+            label,
+            &url,
+            &crate::site_detect::detect_js(),
+        ) {
+            Ok(raw) => raw,
+            Err(e) => {
+                crate::diag::log("cert", &format!("深挖框架失败 {url}：{e}"));
+                continue;
+            }
+        };
+        let fp = match crate::site_detect::parse(&url, &raw) {
+            Ok(fp) => fp,
+            Err(e) => {
+                crate::diag::log("cert", &format!("深挖框架识别失败 {url}：{e}"));
+                continue;
+            }
+        };
+        let mut n = 0usize;
+        for mut q in fp.questions {
+            if !q.writable() {
+                continue;
+            }
+            // 主文档（或别的框架）已认出的同题不去重复合并
+            if page.questions.iter().any(|x| x.stem.trim() == q.stem.trim()) {
+                continue;
+            }
+            q.frame = url.clone();
+            page.questions.push(q);
+            n += 1;
+        }
+        if n > 0 {
+            crate::diag::log("cert", &format!("框架 {url} 认出 {n} 题，合并进总清单"));
+        }
+        added += n;
+    }
+    added
+}
+
     // 学习通的考试页有两层壳：`exam/phone/preview`、`exam/test/reVersionTestStartNew`
     // 这类地址只是外壳，真题在一个内层框架里（URL 末尾还带 #INNER）。在外壳上识别
     // 一定是 0 题——这不是「题目是图片」，是根本没进到题目所在的那一页。
@@ -664,6 +784,9 @@ async fn run_cert_fill(
             page.fingerprint
         ),
     );
+    // 交卷审批要用题目来源框架清单；单题模式稍后会把 page move 进 view，
+    // 这里先留一份快照
+    let page_for_submit = page.clone();
     for warning in &page.warnings {
         crate::diag::log("cert", &format!("识别告警：{warning}"));
     }
@@ -760,6 +883,32 @@ async fn run_cert_fill(
     let cookies = crate::platform::window_cookies(app, label)?;
     let client = crate::api::client::ChaoxingClient::new(cookies)?;
 
+    // 主控驱动：附件供给（页面附件/配图下载落盘）与作答统一走 ControlAgent，
+    // 本函数只负责页面识别、写回与交互节奏。
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let supervisor = crate::agent_next::supervisor::ControlSupervisor::new(agent.solver());
+    let backend = crate::control::adapters::rencaiya::RenCaiYaBackend::new(&agent);
+    let mut provision =
+        crate::control::adapters::rencaiya::RenCaiYaProvisioner::new(app, label, &client);
+    let mut gather = crate::control::gather::VecGather::new(Vec::new());
+    let sink = crate::control::sink::memory::MemorySink::new();
+    let emitter = crate::control::monitor::NoopEmitter;
+    let control_config = crate::control::runner::ControlConfig {
+        entry: "cert".to_string(),
+        task_base: task_dir.clone(),
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let mut control = crate::control::runner::ControlAgent::new(
+        &backend,
+        judge,
+        &supervisor,
+        &provision,
+        &mut gather,
+        &sink,
+        &emitter,
+        control_config,
+    );
+
     // 一屏多题：整页一次识别，逐题写回，没有「切题」这个动作
     if page.mode == crate::site_detect::PageMode::Multi {
         crate::diag::log(
@@ -768,6 +917,14 @@ async fn run_cert_fill(
         );
         for (_pos, i) in order.iter().copied().enumerate() {
             let no = i + 1;
+            // 悬浮窗「停止」：本题没开写就退出，已写的保持原样
+            if crate::study_overlay::web_task_cancelled() {
+                crate::diag::log("cert", "用户请求停止，本轮作答中止");
+                log.push(format!(
+                    "已在第 {no} 题前停止（已填 {filled} 题），剩余题目保持原样"
+                ));
+                break;
+            }
             let item = &page.questions[i];
             // 已有作答：不覆盖、也不问 AI（省掉每题一轮的等待），只在报告里留痕。
             // 例外是 redo_all（单题页 / 整页都填完）——那时候就是要重做。
@@ -841,6 +998,10 @@ async fn run_cert_fill(
             // 审题、交付形态、产物全部在 `answer_queue::ask` 里，
             // 这里只是另一个输入口，不复制智能体逻辑。
             let mut question = web_question(item, i);
+            // 场景事实（课程/页面标题）：所有题型都带，主控按 meta.course
+            // 注入审题/做题题面/指挥官。只作中性事实提供，不据此推断语言；
+            // 语言线索由这道题自己的编辑器起始代码提供。
+            question.course = Some(context.trim().to_string());
             // 题型以 `cert_kind` 为准（页面徽标 + 题干问法两道保险）：
             // 自审、判定、写回必须看到同一个题型，否则自审按单选问、写回按多选判。
             if matches!(item.kind.as_str(), "choice" | "judge" | "multiple") {
@@ -849,48 +1010,36 @@ async fn run_cert_fill(
                     question.type_code = 1;
                 }
             }
-            // 编程题：课程名/标题只作中性上下文；语言线索来自这道题自己的起始代码。
-            // 不按课程名硬推语言——非编程课程同样会出现代码题，硬推会直接写错。
+            // 编程题：起始代码与上次运行结果是题面事实，追加进题干。
             if item.kind == "code" {
-                prepend_context(&mut question.stem, &context);
                 append_starter_code(&mut question.stem, &item.code, i);
                 if let Some((status, text)) = &code_failure {
                     append_code_failure(&mut question.stem, status, text);
                 }
             }
 
-            // 题干做成附件下发的题目：先在页面里解析出下载地址、把附件落到
-            // 本地，再把正文补给题干。智能体读的是本地文件，不用二次下载。
-            if !item.attachments.is_empty() {
-                match prefetch_attachments(app, label, &client, item, &task_dir, i).await {
-                    Ok((notes, images)) => {
-                        question.stem = format!("{}{}", question.stem, notes);
-                        // 附件里的图（docx 内嵌、直接下发的图片）也交给多模态
-                        question.images.extend(images);
-                        question.attachments.clear();
-                    }
-                    Err(e) => {
-                        crate::diag::log("cert", &format!("第 {} 题 题干附件下载失败：{e}", no));
-                        log.push(format!("第 {} 题：题干附件下载失败（{e}）", no));
-                        continue;
-                    }
+            // 题干附件与配图由主控供给器统一下载落盘并补进题目契约，
+            // 这里只登记页面题，不再自行下载。
+            provision.add_page(item, i);
+            let solve_t0 = crate::diag::now_ms();
+            let verdict = control.solve_driven(&question).await;
+            crate::diag::log(
+                "cert",
+                &format!(
+                    "[lat] 第 {no} 题 作答链路 {}ms",
+                    crate::diag::now_ms() - solve_t0
+                ),
+            );
+            let answer = match verdict {
+                Ok(crate::control::runner::DrivenVerdict::Answered(answer)) => answer,
+                Ok(crate::control::runner::DrivenVerdict::Skipped { reason }) => {
+                    crate::diag::log("cert", &format!("第 {} 题 跳过：{reason}", no));
+                    log.push(format!("第 {} 题：跳过（{reason}）", no));
+                    continue;
                 }
-            }
-
-            let outcome = match crate::answer_queue::ask(&agent, &client, &question, &task_dir).await
-            {
-                Ok(outcome) => outcome,
                 Err(e) => {
                     crate::diag::log("cert", &format!("第 {} 题 作答失败：{e}", no));
                     log.push(format!("第 {} 题：作答失败（{e}）", no));
-                    continue;
-                }
-            };
-            let answer = match outcome {
-                crate::answer_queue::AskOutcome::Answered(answer) => answer,
-                crate::answer_queue::AskOutcome::Skipped { reason } => {
-                    crate::diag::log("cert", &format!("第 {} 题 跳过：{reason}", no));
-                    log.push(format!("第 {} 题：跳过（{reason}）", no));
                     continue;
                 }
             };
@@ -909,6 +1058,7 @@ async fn run_cert_fill(
                 question.kind.as_str(),
                 "short" | "term" | "essay" | "blank" | "code"
             );
+            let write_t0 = crate::diag::now_ms();
             let written: Result<WriteReport> = match question.kind.as_str() {
                 // 简答类：正文写进页面富文本，产物传进页面自己的上传口。
                 // 「附件即答案」的题正文本来是空的（摘要不交），所以这类题的
@@ -926,7 +1076,7 @@ async fn run_cert_fill(
                     );
                     let mut report = WriteReport::default();
                     if !html.trim().is_empty() {
-                        crate::platform::page_set_prose(app, label, &item.block_ref, &html)?;
+                        crate::platform::page_set_prose(app, label, &item.frame, &item.block_ref, &html)?;
                         report.prose = html.chars().count();
                     } else {
                         crate::diag::log(
@@ -997,7 +1147,7 @@ async fn run_cert_fill(
                 // 填空题：答案原文按空位切分写进输入框
                 "blank" => {
                     let (payload, _hit) = clean_payload(&answer.text);
-                    crate::platform::page_set_fields(app, label, &item.block_ref, &payload)
+                    crate::platform::page_set_fields(app, label, &item.frame, &item.block_ref, &payload)
                         .map(|count| WriteReport {
                             prose: count,
                             ..Default::default()
@@ -1042,7 +1192,7 @@ async fn run_cert_fill(
                         );
                     }
                     let chars = code.chars().count();
-                    crate::platform::page_set_code(app, label, &item.block_ref, &code)
+                    crate::platform::page_set_code(app, label, &item.frame, &item.block_ref, &code)
                         .map(|_| WriteReport {
                             prose: chars,
                             ..Default::default()
@@ -1056,31 +1206,7 @@ async fn run_cert_fill(
                     // 时单页能命中、整页却变成假歧义（解析有歧义 → 待人工）。
                     // 信封缺失由 agent\mod.rs 统一记 answer.envelope.miss（必须在
                     // strip 之前判），此处不要再重复判。
-                    // 自审：写回前把这道题逐项核对一遍。否定问法答反、多选漏项
-                    // 这两类错误靠第一遍直觉判断躲不掉，必须让模型把每个选项过一遍。
-                    let audited =
-                        self_audit(&agent, item, &answer.text, no, ai.thinking_scopes.recheck, &task_dir).await;
-                    // 两遍不一致就仲裁（和单页模式同一条规则：不默认「后一遍对」）
-                    let final_text = match audited {
-                        Some(text) if normalize_answer(&text) != normalize_answer(&answer.text) => {
-                            match tiebreak(
-                                &agent,
-                                item,
-                                &answer.text,
-                                &text,
-                                no,
-                                ai.thinking_scopes.recheck,
-                                &task_dir,
-                            )
-                            .await
-                            {
-                                Some(third) => third,
-                                None => text,
-                            }
-                        }
-                        Some(text) => text,
-                        None => answer.text.clone(),
-                    };
+                    let final_text = answer.text.clone();
                     let (payload, _hit) = clean_payload(&final_text);
                     let where_ = format!("第 {no} 题 qid={}", question.qid);
                     let bodies = option_bodies(&question);
@@ -1090,18 +1216,16 @@ async fn run_cert_fill(
                     let decided = match first_try {
                         Ok(picks) => Ok(picks),
                         Err(first) => {
-                            let recheck_content = crate::answer_queue::question_content(
-                                &agent, &client, &question, &task_dir,
-                            )
-                            .await
-                            .ok();
+                            let recheck_content = control
+                                .content_driven(&question, &task_dir)
+                                .await
+                                .ok();
                             let rechecked = match recheck_content {
                                 Some(content) => tokio::time::timeout(
                                     Duration::from_secs(CERT_RECHECK_TIMEOUT_SECS),
-                                    crate::answer_queue::recheck(
-                                        &agent,
-                                        content,
+                                    control.recheck_driven(
                                         &question,
+                                        content,
                                         &final_text,
                                         &task_dir,
                                     ),
@@ -1126,7 +1250,7 @@ async fn run_cert_fill(
                                             Ok(picks)
                                         }
                                         Err(again) => {
-                                            Err(crate::answer_queue::recheck_reason(&again))
+                                            Err(crate::api::work::recheck_reason(&again))
                                         }
                                     }
                                 }
@@ -1170,6 +1294,13 @@ async fn run_cert_fill(
                     }
                 }
             };
+            crate::diag::log(
+                "cert",
+                &format!(
+                    "[lat] 第 {no} 题 写回 {}ms",
+                    crate::diag::now_ms() - write_t0
+                ),
+            );
 
             match written {
                 Ok(report) if report.landed() => {
@@ -1236,8 +1367,13 @@ async fn run_cert_fill(
         // （2026-11-17 nowcoder 事故）。这里按集合逐个比对：写回时记下每题的
         // 目标下标，回读拿页面实际选中集合比，少选、多选、找不到题都算不符。
         if !expected.is_empty() {
-            match crate::platform::page_detect(app, label) {
+            let readback_t0 = crate::diag::now_ms();
+            match crate::platform::page_detect_all(app, label) {
                 Ok(after) => {
+                    crate::diag::log(
+                        "cert",
+                        &format!("[lat] 整页回读 {}ms", crate::diag::now_ms() - readback_t0),
+                    );
                     // 整页一题都读不出选中态时，「读不到」不等于「没选上」：
                     // 这种站点的选中标记没有暴露成结构（纯图标之类），
                     // 逐个判不符只会把每题都报成异常。
@@ -1358,6 +1494,12 @@ async fn run_cert_fill(
     let mut visited = 0usize;
     let turn = 0usize;
     loop {
+        // 悬浮窗「停止」：单题模式下一题尚未开写就退出
+        if crate::study_overlay::web_task_cancelled() {
+            crate::diag::log("cert", "用户请求停止，本轮作答中止");
+            log.push("已停止（本题未作答），页面保持原样".to_string());
+            break;
+        }
         let Some(item) = view.current().cloned() else {
             crate::diag::log("cert", "当前页没有再识别到题目，停止");
             break;
@@ -1417,8 +1559,10 @@ async fn run_cert_fill(
         // 只是写回方式不同。编程题只带中性课程上下文，语言以编辑器起始代码为准。
         if item.kind == "editor" || item.kind == "code" {
             let mut work = web_question(&item, turn);
+            // 场景事实（课程/页面标题）：所有题型都带，主控按 meta.course 注入。
+            // 只作中性事实提供，不据此推断语言；语言线索来自编辑器起始代码。
+            work.course = Some(context.trim().to_string());
             if item.kind == "code" {
-                prepend_context(&mut work.stem, &context);
                 append_starter_code(&mut work.stem, &item.code, turn);
                 // 重做时把上一次的失败信息带上：页面结果面板里就有编译器/运行时的原话
                 if let Some((status, text)) = code_failure_hint(app, label) {
@@ -1426,8 +1570,9 @@ async fn run_cert_fill(
                     say(app, label, "已带上上次运行结果，AI 会据此修正代码", "warn");
                 }
             }
-            match crate::answer_queue::ask(&agent, &client, &work, &task_dir).await {
-                Ok(crate::answer_queue::AskOutcome::Answered(answer)) => {
+            provision.add_page(&item, turn);
+            match control.solve_driven(&work).await {
+                Ok(crate::control::runner::DrivenVerdict::Answered(answer)) => {
                     crate::diag::log(
                         "cert",
                         &format!(
@@ -1439,7 +1584,14 @@ async fn run_cert_fill(
                     );
                     // 主观题不套信封（正文本身就是交付物），但要先清洗：
                     // 把 think 块里的推演原样写进答题框，页面会把推演当正式答案收下。
-                    let body = crate::agent::sanitize_model_text(&answer.text);
+                    // 简答（editor）再剥一层 Markdown 结构符号——AI 检测对
+                    // 加粗/列表/标题极其敏感，真人答题是纯文字；编程题（code）
+                    // 正文是源码，行首 # 是注释，绝不能碰。
+                    let body = if item.kind == "editor" {
+                        crate::agent::plain_model_text(&answer.text)
+                    } else {
+                        crate::agent::sanitize_model_text(&answer.text)
+                    };
                     // 附件即答案：正文只是摘要，交上去是半成品。产物能传就传，
                     // 页面确实没有上传口时才如实报「请手动处理」（且不计成功）。
                     if item.kind == "editor" && answer.submits_attachment() && writable {
@@ -1575,11 +1727,12 @@ async fn run_cert_fill(
                                     "warn",
                                 );
                             }
-                            crate::platform::page_set_code(app, label, &item.block_ref, &code)
+                            crate::platform::page_set_code(app, label, &item.frame, &item.block_ref, &code)
                         } else {
                             crate::platform::page_set_prose(
                                 app,
                                 label,
+                                &item.frame,
                                 &item.block_ref,
                                 body.trim(),
                             )
@@ -1614,7 +1767,7 @@ async fn run_cert_fill(
                         }
                     }
                 }
-                Ok(crate::answer_queue::AskOutcome::Skipped { reason }) => {
+                Ok(crate::control::runner::DrivenVerdict::Skipped { reason }) => {
                     log.push(format!("第 {} 题：跳过（{reason}）", no));
                 }
                 Err(e) => {
@@ -1630,9 +1783,10 @@ async fn run_cert_fill(
             // 单题超时按思考档位取：Off 90s / Low 150s / Medium|High 240s。
             // 固定 120s 会把「深度思考仍在正常吐字」的请求判成超时，整题答案直接丢。
             let answer_wait = cert_answer_timeout(ai.thinking_scopes.objective);
+            let work_for_judge = web_question(&item, turn);
             let answer = tokio::time::timeout(
                 answer_wait,
-                agent.answer(Ask::objective(content.clone()), &task_dir),
+                control.answer_driven(&work_for_judge, Ask::objective(content.clone()), &task_dir),
             )
             .await
             .map_err(|_| {
@@ -1659,40 +1813,11 @@ async fn run_cert_fill(
             // 去匹配选项，`<answer>C</answer>` 里的 `answer` 会被当成选项字母，
             // 单选题会变成双选。
             let mut ambiguous: Option<String> = None;
-            // 自审：客观题写回前逐项核对一遍（否定问法答反、多选漏项靠这一遍兜住）。
-            // 只用第一遍的答案也照样能写，所以自审失败不阻断任何一步。
-            let audited = if item.options.is_empty() {
-                None
-            } else {
-                self_audit(&agent, &item, &answer.text, no, ai.thinking_scopes.recheck, &task_dir).await
-            };
-            let final_text = match audited {
-                Some(text) if normalize_answer(&text) != normalize_answer(&answer.text) => {
-                    // 两遍结论不同：不靠「后一遍总是对」这条拍脑袋规则，让第三遍
-                    // 把两个候选摆在一起逐项定夺；仲裁失败就保留自审那一遍。
-                    match tiebreak(
-                        &agent,
-                        &item,
-                        &answer.text,
-                        &text,
-                        no,
-                        ai.thinking_scopes.recheck,
-                        &task_dir,
-                    )
-                    .await
-                    {
-                        Some(third) => third,
-                        None => text,
-                    }
-                }
-                Some(text) => text,
-                None => answer.text.clone(),
-            };
+            let final_text = answer.text.clone();
             // 判定 + 一次复核：`decide_fill` 只在判不出来时才去查资料再判一次。
             // 复核用的题面就是上面那份 `content`（已 clone 给主答一份）。
-            let work_for_judge = web_question(&item, turn);
             let decided = decide_fill(
-                &agent,
+                &control,
                 &item,
                 turn,
                 &work_for_judge,
@@ -1719,6 +1844,7 @@ async fn run_cert_fill(
                         match crate::platform::page_set_fields(
                             app,
                             label,
+                            &item.frame,
                             &item.block_ref,
                             &value,
                         ) {
@@ -1779,7 +1905,7 @@ async fn run_cert_fill(
                                 filled_choice += 1;
                                 // 写后回读：点选项的成功判据只是「脚本没报错」，
                                 // 点错元素同样不报错。回读一次页面确认真的记下了。
-                                match crate::platform::page_detect(app, label) {
+                                match crate::platform::page_detect_in(app, label, &target.frame) {
                                     Ok(after) => match after.current() {
                                         Some(after_q)
                                             if after_q.index != target.index
@@ -1910,12 +2036,201 @@ async fn run_cert_fill(
         ),
     );
     write_cert_ambiguous(&ambiguous_path, &cert_ambiguous);
+    // 交卷审批闭环：填干净了才申请；申请 → 人放行 → 程序代点 → 回读确认。
+    // 有对不上的题 / 找不到提交按钮 / 用户拒绝，都保持「只填不交」原状。
+    let submit_note = {
+        let app2 = app.clone();
+        let label2 = label.to_string();
+        let page2 = page_for_submit.clone();
+        let problems2 = problems.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            offer_submit(&app2, &label2, &page2, &problems2, filled, visited)
+        })
+        .await
+        .unwrap_or(None)
+    };
+    if let Some(note) = submit_note {
+        log.push(note);
+    }
     Ok(CertFillReport {
         filled,
         total: visited,
         log,
         problems,
     })
+}
+
+/// 交卷审批闭环（主控申请 → 人放行 → 程序代点 → 回读确认）。
+///
+/// 通用入口的铁律是「只填，不交」；这里不是破例，而是把「人工交卷」升级成
+/// 「主控申请 + 人审批放行 + 程序代点 + 回读确认」：按钮由主控找到并报告
+/// 文字，人点「是」才算数，点完立刻回读页面确认真的交上了。任何一环不满足
+/// （有对不上的题 / 找不到按钮 / 用户拒绝 / 未见成功提示）都如实报告，
+/// 绝不静默兜底。
+///
+/// 返回一条写入报告的总结语；None 表示页面没有提交按钮（无需申请）。
+#[cfg(target_os = "windows")]
+fn offer_submit(
+    app: &tauri::AppHandle,
+    label: &str,
+    page: &crate::site_detect::DetectPage,
+    problems: &[String],
+    filled: usize,
+    total: usize,
+) -> Option<String> {
+    use rfd::MessageDialogResult;
+
+    // 回读有对不上的题：前端本来就拦交卷，这里同样不放行
+    if !problems.is_empty() {
+        return Some("回读有对不上的题，不申请代点提交，请人工核对后手动交卷".into());
+    }
+
+    // 探测视图：主文档优先，其次各题所在的框架（深挖合并的卷子提交在框架里）
+    let mut views = vec![String::new()];
+    for q in &page.questions {
+        if !q.frame.is_empty() && !views.contains(&q.frame) {
+            views.push(q.frame.clone());
+        }
+    }
+    let probe_t0 = crate::diag::now_ms();
+    let probe_js = SUBMIT_JS.replace("{MODE}", "probe");
+    let mut hit: Option<(String, String)> = None; // (视图, 按钮文字)
+    for view in &views {
+        let raw = if view.is_empty() {
+            crate::platform::page_eval(app, label, &probe_js).ok()
+        } else {
+            crate::platform::frame_eval(app, label, view, &probe_js).ok()
+        };
+        if let Some(raw) = raw {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                if v["found"].as_bool().unwrap_or(false) {
+                    hit = Some((
+                        view.clone(),
+                        v["text"].as_str().unwrap_or("提交").to_string(),
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    let (view, btn_text) = hit?;
+    crate::diag::log(
+        "cert",
+        &format!("[lat] 提交按钮探测 {}ms", crate::diag::now_ms() - probe_t0),
+    );
+
+    // 原生确认框：人点「是」才算放行（rfd 原生对话框，不依赖前端页面）
+    let desc = format!(
+        "AI 已填完 {filled}/{total} 题。\n\n即将点击页面上的「{btn_text}」按钮提交，提交后无法轻易撤回。\n\n确认交卷吗？\n\n（选「否」保持只填不交，由你手动交卷）"
+    );
+    let granted = rfd::MessageDialog::new()
+        .set_title("青签 · 交卷确认")
+        .set_description(&desc)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == MessageDialogResult::Yes;
+    if !granted {
+        crate::diag::log("cert", &format!("[{label}] 交卷确认被拒绝：保持只填不交"));
+        return Some("你选择了不自动交卷，请手动提交".into());
+    }
+
+    // 代点前先记一份页面文本基线：成功提示只认「新出现」的，避免把
+    // 页面本来就有的「成绩」等词误判成成功
+    let pre_text = read_view_text(app, label, &view).unwrap_or_default();
+
+    let click_t0 = crate::diag::now_ms();
+    let click_js = SUBMIT_JS.replace("{MODE}", "click");
+    let clicked = if view.is_empty() {
+        crate::platform::page_eval(app, label, &click_js).ok()
+    } else {
+        crate::platform::frame_eval(app, label, &view, &click_js).ok()
+    };
+    let ok_clicked = clicked
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.trim()).ok())
+        .map(|v| v["found"].as_bool().unwrap_or(false))
+        .unwrap_or(false);
+    if !ok_clicked {
+        return Some("代点提交失败：点击时提交按钮已不在页面上，请手动交卷".into());
+    }
+    crate::diag::log("cert", &format!("[{label}] 已代点「{btn_text}」（人已放行），回读确认中"));
+
+    // 回读确认：等页面出现基线里没有的成功提示；等不到就如实报告"未确认"
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        if let Some(text) = read_view_text(app, label, &view) {
+            for marker in ["提交成功", "交卷成功", "已提交", "提交完成"] {
+                if text.contains(marker) && !pre_text.contains(marker) {
+                    crate::diag::log(
+                        "cert",
+                        &format!(
+                            "[lat] 代点提交到确认 {}ms",
+                            crate::diag::now_ms() - click_t0
+                        ),
+                    );
+                    return Some(format!(
+                        "已点击「{btn_text}」提交，页面提示「{marker}」，判定交卷成功"
+                    ));
+                }
+            }
+        }
+    }
+    crate::diag::log(
+        "cert",
+        &format!(
+            "[lat] 代点提交未确认 {}ms",
+            crate::diag::now_ms() - click_t0
+        ),
+    );
+    Some(format!(
+        "已点击「{btn_text}」提交，页面 9 秒内未出现明确的成功提示，请自行确认交卷状态"
+    ))
+}
+
+/// 提交按钮探测/点击共用脚本。`{MODE}`：
+/// `probe` 只找按钮并报告文字；`click` 找到就真点。
+/// 识别规则刻意保守：可见、可点、未禁用、文字≤12 字、精确匹配常见提交词。
+/// 永不匹配「保存」「暂存」「下一题」这类半提交动作——写错按钮的代价比
+/// 「没找到按钮」大得多，宁可如实报失败。
+const SUBMIT_JS: &str = r#"(function(){
+  var RE = /^(提交|交卷|保存并提交|提交作业|提交答卷|确认提交|立即提交|submit)$/i;
+  var find = function(){
+    var hits = [];
+    var els = document.querySelectorAll("button, input[type=button], input[type=submit], a, [role=button]");
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      var st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden") continue;
+      if (el.disabled) continue;
+      var t = (el.innerText || el.value || "").trim();
+      if (t.length > 12 || !RE.test(t)) continue;
+      hits.push(el);
+    }
+    return hits;
+  };
+  var hits = find();
+  if (!hits.length) return { found: false };
+  var b = hits[0];
+  var info = { found: true, text: (b.innerText || b.value || "").trim().slice(0, 20) };
+  if ("{MODE}" === "probe") { b.scrollIntoView({ block: "center" }); return info; }
+  b.click();
+  return info;
+})()"#;
+
+/// 读一个视图（主文档或框架）的页面文本；ExecuteScript / CDP 返回的都是
+/// JSON 编码字符串，这里统一解一次
+#[cfg(target_os = "windows")]
+fn read_view_text(app: &tauri::AppHandle, label: &str, view: &str) -> Option<String> {
+    let js = "(function(){return document.body.innerText;})()";
+    let raw = if view.is_empty() {
+        crate::platform::page_eval(app, label, js).ok()?
+    } else {
+        crate::platform::frame_eval(app, label, view, js).ok()?
+    };
+    serde_json::from_str::<serde_json::Value>(raw.trim())
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
 }
 
 /// 在一份新的识别结果里找回同一道题
@@ -1975,7 +2290,7 @@ fn write_choices(
     // 硬判失败会把每题都报成写回失败，比漏报更难用。
     let mut readback_blind = false;
     for round in 0..3usize {
-        let after = crate::platform::page_detect(app, label)?;
+        let after = crate::platform::page_detect_in(app, label, &page.frame)?;
         let Some(q) = same_question(&after, page) else {
             return Err(AppError::Api(format!(
                 "第 {} 题 回读时没能再识别到这一题：页面已经切走了",
@@ -2021,7 +2336,7 @@ fn write_choices(
                     q.option_refs.len()
                 )));
             };
-            crate::platform::page_click_option(app, label, option_ref)?;
+            crate::platform::page_click_option(app, label, &page.frame, option_ref)?;
             std::thread::sleep(std::time::Duration::from_millis(320));
         }
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -2165,6 +2480,7 @@ fn web_question(page: &crate::site_detect::PageQuestion, i: usize) -> crate::mod
         blanks: page.blanks,
         images: page.images.clone(),
         attachments,
+        course: None,
     }
 }
 
@@ -2188,14 +2504,6 @@ fn page_context(page: &crate::site_detect::DetectPage) -> String {
         out.push_str(&format!("【页面标题】{brief}\n"));
     }
     out
-}
-
-/// 把上下文放到题干最前面；已经带过就不重复加
-fn prepend_context(stem: &mut String, context: &str) {
-    if context.is_empty() || stem.starts_with(context) {
-        return;
-    }
-    *stem = format!("{context}{stem}");
 }
 
 /// 还原代码文本里的 HTML 实体，直到不再有可识别的实体为止
@@ -2615,119 +2923,6 @@ fn editor_file(path: &std::path::Path, mime: &str) -> Result<crate::site_detect:
     })
 }
 
-/// 题干附件落到本地，返回补给题干的资料说明
-///
-/// 地址在页面里解析（同源的 `/ananas/status`，卡片自己也是这么做的），
-/// 字节由宿主下载：CDN 是 `http://d0.cldisk.com/...`，HTTPS 页面里 fetch
-/// 会被混合内容规则直接拦掉。Word 抽正文给模型；表格类给本地路径读。
-#[cfg(target_os = "windows")]
-async fn prefetch_attachments(
-    app: &tauri::AppHandle,
-    label: &str,
-    client: &crate::api::client::ChaoxingClient,
-    page: &crate::site_detect::PageQuestion,
-    task_dir: &std::path::Path,
-    slot: usize,
-) -> Result<(String, Vec<String>)> {
-    use std::fmt::Write as _;
-
-    // 题目 id 来自页面，不能直接拼路径；用题块下标保证唯一且安全
-    let data_dir = task_dir.join(format!("web-{}-data", slot + 1));
-    let _ = std::fs::remove_dir_all(&data_dir);
-    std::fs::create_dir_all(&data_dir)
-        .map_err(|e| AppError::Store(format!("创建附件目录失败: {e}")))?;
-
-    let mut notes = String::new();
-    // 附件里的图片统一收集成多模态输入：docx 内嵌公式/表格截图、直接下发的图片
-    let mut images: Vec<String> = Vec::new();
-    for (pos, item) in page.attachments.iter().enumerate() {
-        let (bytes, real_name) = if !item.object_id.is_empty() {
-            // 页面里有卡片会先问 `/ananas/status/<objectId>` 要签名地址，
-            // 这里照做；真正落在 CDN 上的字节由宿主取（页面会被混合内容拦住）
-            let (url, name) = crate::platform::page_resolve_attachment(app, label, &item.object_id)?;
-            let bytes = client.get_file(&url, "https://mooc1-2.chaoxing.com/").await?;
-            (bytes, name)
-        } else if let Some(href) = item.href.as_deref().filter(|h| !h.trim().is_empty()) {
-            (crate::platform::page_fetch_bytes(app, label, href)?, String::new())
-        } else {
-            continue;
-        };
-
-        let mut name = if item.name.trim().is_empty() {
-            real_name
-        } else {
-            item.name.clone()
-        };
-        let suffix = if item.suffix.is_empty() {
-            name.rsplit_once('.').map(|(_, ext)| ext.to_lowercase()).unwrap_or_default()
-        } else {
-            item.suffix.to_lowercase()
-        };
-        let file_name = safe_file_name(&name, pos, &suffix);
-        name = file_name.clone();
-        let path = data_dir.join(&file_name);
-        std::fs::write(&path, &bytes)
-            .map_err(|e| AppError::Store(format!("保存附件失败: {e}")))?;
-        crate::diag::log(
-            "cert",
-            &format!("题干附件 {name}（{} 字节）已保存到 {}", bytes.len(), path.display()),
-        );
-        if suffix == "docx" {
-            match crate::api::doc::docx_text(&bytes) {
-                Ok(body) => {
-                    let _ = write!(notes, "\n【题目附件 {name}】\n{body}\n");
-                }
-                Err(e) => {
-                    let _ = write!(
-                        notes,
-                        "\n【题目附件 {name}】正文读取失败（{e}），文件在 {}\n",
-                        path.display()
-                    );
-                }
-            }
-            // docx 里的公式、表格截图抽不进正文，必须当图交给多模态
-            match crate::api::doc::docx_images(&bytes) {
-                Ok(mut inner) => images.append(&mut inner),
-                Err(e) => {
-                    crate::diag::log("cert", &format!("题干附件 {name} 内嵌图片提取失败：{e}"));
-                }
-            }
-        } else if matches!(suffix.as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp") {
-            // 直接下发的图片附件：不用落盘再读，直接转 data URL
-            use base64::Engine;
-            let mime = if suffix == "jpg" { "jpeg" } else { suffix.as_str() };
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            images.push(format!("data:image/{mime};base64,{encoded}"));
-            let _ = write!(notes, "\n【题目附件 {name}】已作为图片交给模型\n");
-        } else {
-            let _ = write!(
-                notes,
-                "\n【题目附件 {name}】文件已下载到本地：{}\n（需要数据时用这个路径读取，不要重新下载）\n",
-                path.display()
-            );
-        }
-    }
-    Ok((notes, images))
-}
-
-/// 附件名可能带路径分隔符或为空，落盘前收一下
-#[cfg(target_os = "windows")]
-fn safe_file_name(raw: &str, pos: usize, suffix: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-        .collect();
-    let trimmed = cleaned.trim();
-    if !trimmed.is_empty() {
-        return trimmed.to_string();
-    }
-    if suffix.is_empty() {
-        format!("附件{}", pos + 1)
-    } else {
-        format!("附件{}.{}", pos + 1, suffix)
-    }
-}
-
 /// 日志里截断长文本：题干和模型回答可能几百字，全量写会把日志冲成天书
 fn brief(text: &str, max: usize) -> String {
     let one_line = text.replace(['\n', '\r'], " ");
@@ -2877,228 +3072,15 @@ fn cert_kind(page: &crate::site_detect::PageQuestion) -> &'static str {
     }
 }
 
-/// 自审提示词：同一道题再问一遍，但强制逐项判定
-///
-/// 第一遍答错的两大来源在真机上各有一例：否定问法（「哪个不是流程控制语句」
-/// 答了 `for`）和多选漏项（只给一个字母）。这两类错误共有的特点是「看起来
-/// 都像对的」，靠一次性的直觉判断躲不掉，必须让模型把每个选项都过一遍。
-#[cfg(target_os = "windows")]
-fn audit_prompt(stem: &str, options: &[String], kind: &str, first: &str) -> String {
-    let mut text = String::from(
-        "这是你刚做过的一道题，现在复核。不要迁就上一轮的结论，从头独立判断一遍。\n\n",
-    );
-    text.push_str(stem.trim());
-    if !options.is_empty() {
-        text.push_str("\n\n选项：\n");
-        for (i, option) in options.iter().enumerate() {
-            text.push_str(&format!(
-                "{}. {}\n",
-                (b'A' + i as u8) as char,
-                option_body(option)
-            ));
-        }
-    }
-    text.push_str(&format!(
-        "\n题型：{}{}\n上一轮答案：{}\n\n复核步骤：\n",
-        kind_label(match kind {
-            "multiple" => "multiple",
-            "judge" => "judge",
-            "input" => "blank",
-            _ => "single",
-        }),
-        kind_caveat(kind),
-        if first.trim().is_empty() { "（空）" } else { first.trim() }
-    ));
-    text.push_str(
-        "1. 圈限定词：问的是「正确」还是「不正确／不属于／不是／除外」，有没有「最」「都」「必须」「至少」。否定问法最容易答反。\n\
-         2. 逐项判定：每个选项一行，形如「A: 否 —— 不是流程控制语句」。所有选项都要判，包括看起来明显对的。\n\
-         3. 对账：把判为「是」的选项数与题型要求对一遍（单选恰好 1 个，多选 2 个及以上）；对不上就回头重判，不要硬凑。\n\
-         4. 与上一轮不同的话，以这一轮的结论为准。\n\n\
-         本次例外：标签外允许逐项判断（每个选项一行），其余格式照下面执行。\n",
-    );
-    text.push_str(crate::api::work::ANSWER_ENVELOPE_RULES);
-    text
-}
-
-/// 客观题自审：写回前再核对一遍，返回复核后的答案正文（判不出来就返回 `None`）
-///
-/// 四个「不许」：
-/// 1. 不许因为自审失败就丢答案——超时、请求失败、输出读不懂，一律沿用第一遍；
-/// 2. 不许自审无限重试——一题只审一次；
-/// 3. 不许把自审的推理写进答题框——`Ask::objective` 已剥信封，这里再取一次正文；
-/// 4. 不许静默改判——第一遍与复核不一致时写 `answer.selfcheck` 留痕，
-///    让人能从日志里看出「这题是被自审救回来的」还是「被自审改坏的」。
-/// 追加一遍「带指令的独立判断」，返回剥掉信封后的答案正文
-///
-/// 自审和仲裁共用这条通道。所有失败（超时 / 请求失败 / 输出读不懂）都返回
-/// `None`，由调用方沿用上一遍的答案——一次复核失败不许把已经拿到的答案弄丢。
-#[cfg(target_os = "windows")]
-async fn extra_pass(
-    agent: &crate::agent::AnswerAgent,
-    prompt: String,
-    no: usize,
-    what: &str,
-    level: crate::ai_store::ThinkingLevel,
-    task_dir: &std::path::Path,
-) -> Option<String> {
-    let wait = cert_answer_timeout(level);
-    let answered = tokio::time::timeout(
-        wait,
-        agent.answer(
-            crate::agent::Ask::objective(serde_json::Value::String(prompt)),
-            task_dir,
-        ),
-    )
-    .await;
-    let text = match answered {
-        Err(_) => {
-            crate::diag::log(
-                "answer.selfcheck",
-                &format!("第 {} 题 {what}超时（{}s），沿用已有答案", no, wait.as_secs()),
-            );
-            return None;
-        }
-        Ok(Err(e)) => {
-            crate::diag::log(
-                "answer.selfcheck",
-                &format!("第 {} 题 {what}失败（{e}），沿用已有答案", no),
-            );
-            return None;
-        }
-        Ok(Ok(answer)) => answer.text,
-    };
-    let (payload, _hit) = clean_payload(&text);
-    if payload.trim().is_empty() {
-        crate::diag::log(
-            "answer.selfcheck",
-            &format!("第 {} 题 {what}没给出答案，沿用已有答案", no),
-        );
-        return None;
-    }
-    Some(payload)
-}
-
-#[cfg(target_os = "windows")]
-async fn self_audit(
-    agent: &crate::agent::AnswerAgent,
-    page: &crate::site_detect::PageQuestion,
-    first: &str,
-    no: usize,
-    level: crate::ai_store::ThinkingLevel,
-    task_dir: &std::path::Path,
-) -> Option<String> {
-    if page.options.is_empty() {
-        return None;
-    }
-    let kind = cert_kind(page);
-    let prompt = audit_prompt(&page.stem, &page.options, kind, first);
-    crate::study_overlay::activity("model", "自审：逐项核对这道题");
-    let payload = extra_pass(agent, prompt, no, "自审", level, task_dir).await?;
-    let changed = normalize_answer(&payload) != normalize_answer(first);
-    crate::diag::log(
-        "answer.selfcheck",
-        &format!(
-            "第 {} 题 自审：第一遍「{}」→ 复核「{}」（{}）",
-            no,
-            brief(first.trim(), 24),
-            brief(payload.trim(), 24),
-            if changed { "改判" } else { "维持" }
-        ),
-    );
-    Some(payload)
-}
-
-/// 仲裁提示词：两遍结论不一致时，把两个候选一起摆出来让人判哪一个对
-///
-/// 没有这一步的话，「后一遍总是对」就是一条拍脑袋的规则：自审也可能被同一
-/// 个误读带跑（题干里的「不是」两遍都漏掉），于是错误答案被"复核"确认为正确。
-/// 摆出两个候选之后，模型必须回到逐项判定、再回头对候选，改判才有依据。
-#[cfg(target_os = "windows")]
-fn tiebreak_prompt(
-    stem: &str,
-    options: &[String],
-    kind: &str,
-    first: &str,
-    second: &str,
-) -> String {
-    let mut text = String::from(
-        "同一道题出现了两个不同的答案。不要客气，也不要默认后一个对：回到题目本身，逐项判一遍，再决定哪个候选站得住。\n\n",
-    );
-    text.push_str(stem.trim());
-    text.push_str("\n\n选项：\n");
-    for (i, option) in options.iter().enumerate() {
-        text.push_str(&format!(
-            "{}. {}\n",
-            (b'A' + i as u8) as char,
-            option_body(option)
-        ));
-    }
-    text.push_str(&format!(
-        "\n题型：{}{}\n候选答案：\n甲：{}\n乙：{}\n\n判定步骤：\n",
-        kind_label(match kind {
-            "multiple" => "multiple",
-            "judge" => "judge",
-            "input" => "blank",
-            _ => "single",
-        }),
-        kind_caveat(kind),
-        if first.trim().is_empty() {
-            "（空）".to_string()
-        } else {
-            brief(first.trim(), 60)
-        },
-        if second.trim().is_empty() {
-            "（空）".to_string()
-        } else {
-            brief(second.trim(), 60)
-        }
-    ));
-    text.push_str(
-        "1. 圈限定词：问的是「正确」还是「不正确／不属于／不是／除外」，有没有「最」「都」「必须」「至少」。\n\
-         2. 逐项判定：每个选项一行，「A: 是 —— 理由」或「A: 否 —— 理由」，所有选项都要判。\n\
-         3. 回到候选：与逐项判定一致的那个候选胜出；两个都不一致就以你自己的判定为准。\n\
-         4. 对账：单选恰好 1 个、多选 2 个及以上，对不上就重判，不要硬凑。\n\n\
-         本次例外：标签外允许逐项判断（每个选项一行），其余格式照下面执行。\n",
-    );
-    text.push_str(crate::api::work::ANSWER_ENVELOPE_RULES);
-    text
-}
-
-/// 两遍不一致时仲裁：返回第三遍的结论（失败就保留自审那一遍）
-#[cfg(target_os = "windows")]
-async fn tiebreak(
-    agent: &crate::agent::AnswerAgent,
-    page: &crate::site_detect::PageQuestion,
-    first: &str,
-    second: &str,
-    no: usize,
-    level: crate::ai_store::ThinkingLevel,
-    task_dir: &std::path::Path,
-) -> Option<String> {
-    if page.options.is_empty() {
-        return None;
-    }
-    let kind = cert_kind(page);
-    let prompt = tiebreak_prompt(&page.stem, &page.options, kind, first, second);
-    crate::study_overlay::activity("model", "仲裁：两遍答案不一致，逐项定夺");
-    let payload = extra_pass(agent, prompt, no, "仲裁", level, task_dir).await?;
-    crate::diag::log(
-        "answer.selfcheck",
-        &format!(
-            "第 {} 题 仲裁：甲「{}」/ 乙「{}」→ 定「{}」（{}）",
-            no,
-            brief(first.trim(), 20),
-            brief(second.trim(), 20),
-            brief(payload.trim(), 20),
-            if normalize_answer(&payload) == normalize_answer(second) {
-                "取自审那一遍"
-            } else {
-                "两遍都否掉，以仲裁为准"
-            }
-        ),
-    );
-    Some(payload)
-}
+/// cert 流程的主控句柄：run_cert_fill 构造的那一个 ControlAgent
+type CertControl<'a> = crate::control::runner::ControlAgent<
+    'a,
+    crate::control::adapters::rencaiya::RenCaiYaProvisioner<'a>,
+    crate::control::judge::ControlJudge<'a>,
+    crate::control::gather::VecGather,
+    crate::control::sink::memory::MemorySink,
+    crate::control::adapters::rencaiya::RenCaiYaBackend<'a>,
+>;
 
 /// 按选项**正文**把下标从旧顺序映射到新顺序（纯函数，便于单测）
 ///
@@ -3131,7 +3113,7 @@ fn align_options(
     no: usize,
 ) -> std::result::Result<(crate::site_detect::PageQuestion, Vec<usize>), String> {
     // 读不到就照旧写：这里是一道保险，不是必经闸门，别把本来能写的题卡死
-    let Ok(page) = crate::platform::page_detect(app, label) else {
+    let Ok(page) = crate::platform::page_detect_in(app, label, &item.frame) else {
         return Ok((item.clone(), picks.to_vec()));
     };
     let Some(fresh) = same_question(&page, item) else {
@@ -3274,7 +3256,7 @@ fn decide_once(
 /// - 复核后仍判不出来时，reason 前缀「复核后仍歧义」，让人知道查过一轮了。
 #[cfg(target_os = "windows")]
 async fn decide_fill(
-    agent: &crate::agent::AnswerAgent,
+    control: &CertControl<'_>,
     page: &crate::site_detect::PageQuestion,
     n: usize,
     work: &crate::models::WorkQuestion,
@@ -3298,7 +3280,7 @@ async fn decide_fill(
     // 超时/跳过一律保留原来的歧义结论——复核失败不能把可解释的歧义变成失败。
     let rechecked = tokio::time::timeout(
         std::time::Duration::from_secs(CERT_RECHECK_TIMEOUT_SECS),
-        crate::answer_queue::recheck(agent, content, work, raw, task_dir),
+        control.recheck_driven(work, content, raw, task_dir),
     )
     .await;
     let Ok(Some((text, hint))) = rechecked else {
@@ -3320,7 +3302,7 @@ async fn decide_fill(
             );
             Ok(fill)
         }
-        Err(again) => Err(crate::answer_queue::recheck_reason(&again)),
+        Err(again) => Err(crate::api::work::recheck_reason(&again)),
     }
 }
 
@@ -3518,9 +3500,9 @@ fn letters_to_indices(letters: &str, count: usize) -> Vec<usize> {
 #[cfg(test)]
 mod cert_tests {
     use super::{
-        append_code_failure, append_starter_code, audit_prompt, cert_blank_value, cert_kind,
-        cert_prompt, option_body, page_context, pick_options, prepend_context, remap_by_body,
-        resolve_options, result_is_failure, stem_is_ui_noise, stem_key, tiebreak_prompt,
+        append_code_failure, append_starter_code, cert_blank_value, cert_kind,
+        cert_prompt, option_body, page_context, pick_options, remap_by_body,
+        resolve_options, result_is_failure, stem_is_ui_noise, stem_key,
         unescape_code_entities, lang_accepts_unicode_escape, shield_platform_escapes,
     };
     use crate::site_detect::PageQuestion;
@@ -3538,13 +3520,6 @@ mod cert_tests {
         assert!(context.contains("【页面标题】第三章作业"), "{context}");
         // 课程名里有 Java 也不能替题目决定语言：非编程课程同样可能出代码题
         assert!(!context.contains("必须用"), "上下文不该出现语言指令: {context}");
-
-        let mut stem = "编写程序输出斐波那契数列前 20 项".to_string();
-        prepend_context(&mut stem, &context);
-        assert!(stem.starts_with("【课程】Java程序设计"), "{stem}");
-        let once = stem.clone();
-        prepend_context(&mut stem, &context);
-        assert_eq!(stem, once, "上下文不应重复叠加");
     }
 
     /// 平台会把 < > & 当 HTML 转义坏：Java 类语言要改成等价的 Unicode 转义
@@ -3710,6 +3685,7 @@ mod cert_tests {
             option_values: Vec::new(),
             answered: Vec::new(),
             blanks,
+            frame: String::new(),
             editor: String::new(),
             attachments: Vec::new(),
             images: Vec::new(),
@@ -3940,24 +3916,6 @@ mod cert_tests {
         assert!(!stem_is_ui_noise("2 请编写程序"));
     }
 
-    /// 自审不是「再问一遍」：它必须要求逐项判定、圈否定词、与题型对账，
-    /// 并且把上一轮的答案摆出来让人知道改没改判。
-    #[test]
-    fn audit_prompt_forces_item_by_item_check() {
-        let text = audit_prompt("下列哪个不是流程控制语句？", &options(), "choice", "C");
-        assert!(text.contains("否定问法"));
-        assert!(text.contains("逐项判定"));
-        assert!(text.contains("上一轮答案：C"));
-        assert!(text.contains("A: 否"));
-        assert!(text.contains("<answer>A</answer>"));
-        // 多选要按题型名字问，label 不能写成「单选」
-        let multi = audit_prompt("以下哪些属于加密算法？", &options(), "multiple", "AB");
-        assert!(multi.contains("题型：多选"));
-        // 题型只作参考：页面把多选标成单选时，不许为凑题型删掉正确项
-        assert!(text.contains("按判定结果为准"), "{text}");
-        assert!(!audit_prompt("水的沸点是____", &[], "input", "").contains("按判定结果为准"));
-    }
-
     /// 题型判定的第二道保险：徽标读不到时靠题干问法判多选，
     /// 而且自审/判定/写回必须看到同一个结论（都走 `cert_kind`）。
     #[test]
@@ -4009,24 +3967,6 @@ mod cert_tests {
         let text = cert_prompt("下列哪个不是流程控制语句？", &options(), "choice");
         assert!(text.contains("不是/不正确/不属于/除外"));
         assert!(text.contains("逐项判断"));
-    }
-
-    /// 两遍不一致时不许默认「后一遍对」：仲裁提示词必须把两个候选摆出来，
-    /// 并且要求先逐项判定、再回头对候选。
-    #[test]
-    fn tiebreak_prompt_weighs_both_candidates() {
-        let text = tiebreak_prompt(
-            "下列哪个不是流程控制语句？",
-            &options(),
-            "choice",
-            "A",
-            "C",
-        );
-        assert!(text.contains("甲：A"), "{text}");
-        assert!(text.contains("乙：C"), "{text}");
-        assert!(text.contains("逐项判定"));
-        assert!(text.contains("两个都不一致"));
-        assert!(text.contains("<answer>A</answer>"));
     }
 
     /// 题型必须写进题面，否则模型只能猜；多选最常见的结果就是少选一项

@@ -5,6 +5,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { openWebPage } from "../api";
+import { alertDialog } from "../dialog";
 
 interface Props {
   /** 服务端下发的 Markdown 原文 */
@@ -30,7 +31,7 @@ function MarkdownLink({ href, title, children }: ComponentProps<"a">) {
         if (href === undefined) return;
         void openWebPage(href).catch((e) => {
           console.error("打开内置浏览器失败", e);
-          alert(String(e));
+          void alertDialog({ message: String(e) });
         });
       }}
     >

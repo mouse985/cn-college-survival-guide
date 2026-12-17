@@ -55,7 +55,7 @@ pub fn has_running_tasks(app: &tauri::AppHandle) -> bool {
                     .any(|item| item.get("running").and_then(|v| v.as_bool()) == Some(true))
             })
             .unwrap_or(false)
-    })
+    }) || crate::study_overlay::web_task_running()
 }
 
 /// 把主窗口收进托盘（用户手动触发；任务继续在后台跑）

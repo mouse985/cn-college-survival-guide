@@ -150,14 +150,9 @@ fn load_or_create(app: &tauri::AppHandle, path: &Path) -> Result<String> {
     Ok(device_id)
 }
 
-fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Store(format!("取应用数据目录失败: {e}")))?;
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AppError::Store(format!("创建 {} 失败: {e}", dir.display())))?;
-    Ok(dir)
+fn data_dir(_app: &tauri::AppHandle) -> Result<PathBuf> {
+    // 设备身份与登录无关，归共享区
+    crate::paths::shared()
 }
 
 /// 初始化身份（幂等）。必须在 `secret::install_from_android` 之后调用。

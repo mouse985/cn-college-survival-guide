@@ -56,8 +56,6 @@ const CLIENT_CODE: &str = "qingqian-pc";
 /// 服务端按 `platform` 过滤 `moon_client_version.platform`，两条线路互不混淆。
 #[cfg(target_os = "android")]
 const PLATFORM: &str = "android";
-#[cfg(not(target_os = "android"))]
-const PLATFORM: &str = "windows";
 
 /// 版本查询只是启动时的一次小请求，超时不宜太长，避免拖慢启动
 const HTTP_TIMEOUT_SECS: u64 = 10;
@@ -86,6 +84,7 @@ pub struct UpdateInfo {
 /// `current_version` 允许为 null（服务端在没有可比较版本时这样返回），
 /// 其余展示字段在契约里始终存在，缺失时保持空串即可；但 `has_update`
 /// 和 `latest_version` / `download_url` 是判断更新所必需的，缺失即报错。
+#[cfg(target_os = "android")]
 #[derive(Debug, Deserialize)]
 struct VersionResponse {
     client_code: String,
@@ -120,6 +119,7 @@ fn http() -> Result<reqwest::Client> {
 ///
 /// 与青签专用线路契约不同：没有 `client_code` / `has_update` / `latest_version`
 /// 字段，版本号字段叫 `version`；是否有更新由客户端拿本机版本自己比较。
+#[cfg(not(target_os = "android"))]
 #[derive(Debug, Deserialize)]
 struct PcVersionResponse {
     version: String,

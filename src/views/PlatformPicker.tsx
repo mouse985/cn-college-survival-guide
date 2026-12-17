@@ -13,14 +13,22 @@ interface Props {
   onBrowser: () => void;
   /** 包管理：智能体做题用的共享 Python 依赖（仅桌面端） */
   onPackages: () => void;
+  /** 终端：codex 执行栈 + 沙箱的持久会话（仅桌面端） */
+  onTerminal: () => void;
   /** 智能体列表：答题助手、面试助手各自的配置页入口 */
   onAgentSettings: () => void;
   /** 系统级定位：LAF 能力探测与提权通道（仅桌面端） */
   onSystemLocation: () => void;
+  /** 禁网工具：对指定 exe 加防火墙 block 规则（仅 Windows 桌面端） */
+  onNetBlock: () => void;
+  /** 防广告守卫：无障碍读屏 + 代点跳过（仅安卓端） */
+  onAdGuard: () => void;
   /** 远程面试助手：隐藏窗口 + 全穿透悬浮窗（仅 Windows 桌面端） */
   onInterview: () => void;
   /** 校园撰写：docx → 手写稿 PDF（桌面端走 Word COM，安卓端走纯 Rust 解析） */
   onXiaoyuanWrite: () => void;
+  /** 科研助手：文献检索 · 引文 · 本地知识库的对话入口 */
+  onResearch: () => void;
   onLogout: () => void;
   /** 桌面端：把主窗口收进系统托盘，任务继续在后台跑（安卓不显示这个入口） */
   onHideToTray: () => void;
@@ -33,10 +41,14 @@ export default function PlatformPicker({
   // onCampusRun：校园跑入口暂时关闭（接口保留），恢复时还原解构与下方注释块
   onBrowser,
   onPackages,
+  onTerminal,
   onAgentSettings,
   onSystemLocation,
+  onNetBlock,
+  onAdGuard,
   onInterview,
   onXiaoyuanWrite,
+  onResearch,
   onLogout,
   onHideToTray,
 }: Props) {
@@ -116,6 +128,14 @@ export default function PlatformPicker({
               onOpen={onInterview}
             />
           )}
+          <PlatformCard
+            badge="研"
+            name="科研助手"
+            note="文献检索 · 引文网络 · Lean/Python 验证"
+            variant="plat"
+            className="qx-entry-research"
+            onOpen={onResearch}
+          />
         </div>
       </section>
 
@@ -158,6 +178,15 @@ export default function PlatformPicker({
               onOpen={onSystemLocation}
             />
           )}
+          {!isAndroidClient() && (
+            <PlatformCard
+              badge="断"
+              name="禁网工具"
+              note="指定程序断网 · 热开关随时恢复"
+              variant="tool"
+              onOpen={onNetBlock}
+            />
+          )}
           {hasPackages && (
             <PlatformCard
               badge="包"
@@ -165,6 +194,24 @@ export default function PlatformPicker({
               note="共享 Python 依赖 · 装一次全局复用"
               variant="tool"
               onOpen={onPackages}
+            />
+          )}
+          {!isAndroidClient() && (
+            <PlatformCard
+              badge="终"
+              name="终端"
+              note="沙箱命令行 · 持久会话"
+              variant="tool"
+              onOpen={onTerminal}
+            />
+          )}
+          {isAndroidClient() && (
+            <PlatformCard
+              badge="广"
+              name="防广告"
+              note="开屏自动跳过 · 摇一摇抢时间窗"
+              variant="tool"
+              onOpen={onAdGuard}
             />
           )}
         </div>
@@ -180,7 +227,7 @@ export default function PlatformPicker({
           <PlatformCard
             badge="AI"
             name="智能体配置"
-            note="答题助手 · 面试助手，各自一套模型与技能卡"
+            note="答题助手 · 面试助手 · 科研助手，各自一套模型与技能卡"
             variant="agent"
             wide
             onOpen={onAgentSettings}

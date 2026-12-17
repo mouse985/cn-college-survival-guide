@@ -320,11 +320,6 @@ pub struct CoreStateFile {
 struct CoreInner {
     state: AppState,
     files: PathBuf,
-    /// 智能体产物与页面原文的落盘根目录（`<cache>/tools`）
-    ///
-    /// 刻意放在缓存目录：这些文件上传完就是垃圾，应该让系统管家的「清理缓存」
-    /// 能扫到并删掉，而不是沉在 `files/` 里被当成应用数据长期占空间。
-    tools: PathBuf,
     /// key → 最近一次收到主进程扫描心跳的时刻
     scan_seen: Mutex<HashMap<String, Instant>>,
     /// 人才呀刷课队列：key = `uid:sopCourseId`
@@ -598,16 +593,9 @@ fn init_core(files: &Path, data: &Path, cache: &Path, log: &Path, dek: Option<&s
     write_json_atomic(&files.join(CORE_STATE_FILE), &CoreStateFile::default());
     prune_stale_commands(&files.join(INBOX_DIR));
     // 智能体产物（docx/图片）与作业页原文统一落在 `<cache>/tools`：
-    // - 它们是「用完即弃」的中间物，放缓存目录才能被系统管家扫到并清理；
-    // - core 是独立进程，不走主进程的 `tools::output_dir`，目录必须自己建。
-    let tools = cache.join("tools");
-    for kind in ["agent", "work", "survey", "quiz"] {
-        let dir = tools.join(kind);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| AppError::Store(format!("创建 {} 失败: {e}", dir.display())))?;
-    }
     // 本次启动前残留的产物不主动删除：清理交给用户在系统管家里做，
     // 我们只保证这些东西落在缓存目录里、能被扫到。
+    // 目录本身按平台账号在各自的队列启动处按需创建（`paths::tools_root`）。
     #[cfg(target_os = "android")]
     crate::study_overlay::set_overlay_dir(files);
 
@@ -615,19 +603,17 @@ fn init_core(files: &Path, data: &Path, cache: &Path, log: &Path, dek: Option<&s
     if let Some(dek) = dek {
         crate::secret::install(dek)?;
     }
+    // 数据目录总表就位：首次启动在这里清掉旧布局的文件。
+    // 必须在凭证钥匙之后：清理时要判断哪些旧文件是加密凭证。
+    crate::paths::init(data, cache)?;
     // 参数包缓存由主进程写入，这里只负责读取
-    crate::params::init(data);
-    crate::runtime_policy::init(data);
+    crate::params::init(&crate::paths::shared()?);
+    crate::runtime_policy::init(&crate::paths::shared()?);
 
-    let state = AppState::new(
-        AccountStore::new(data),
-        QueueStore::new(data),
-        AiStore::new(data),
-    );
+    let state = AppState::new(AccountStore::new(), QueueStore::new(), AiStore::new());
     let inner = Arc::new(CoreInner {
         state,
         files: files.to_path_buf(),
-        tools,
         scan_seen: Mutex::new(HashMap::new()),
         rencaiya_studies: Mutex::new(HashMap::new()),
     });
@@ -1119,7 +1105,7 @@ fn handle_start_answer(
         }
     }
     let slot = Arc::new(Mutex::new(AnswerQueueState::new(
-        &req.uid, &course, pace, &ai.model, items,
+        &req.uid, &course, pace, &ai.solver_worker.model_id, items,
     )));
     // 「交付即存活」：先把 running 置真再 spawn，
     // 否则 worker 如果启动瞬间就失败，这里的置真会把它留下的失败状态覆盖掉。
@@ -1130,8 +1116,8 @@ fn handle_start_answer(
     };
     inner.state.put_answer_queue(key, slot.clone());
 
-    // 智能体产物目录：与主进程 tools/ 同源，产物跨进程可读
-    let artifact_dir = inner.tools.join("agent");
+    // 智能体产物目录：按平台账号分开（`<cache>/tools/<平台>/<账号>/agent`）
+    let artifact_dir = crate::paths::tools_root(Platform::Chaoxing, &req.uid)?.join("agent");
     tokio::spawn(crate::answer_queue::run(
         session,
         course.clone(),
@@ -1230,7 +1216,7 @@ fn handle_start_homework(
         &req.course_id,
         &req.course_name,
         req.activity_id,
-        &ai.model,
+        &ai.solver_worker.model_id,
     )));
     // 「交付即存活」：先把 running 置真再 spawn，
     // 否则 worker 启动瞬间失败留下的失败状态会被这里的置真覆盖
@@ -1246,7 +1232,7 @@ fn handle_start_homework(
     tokio::spawn(crate::homework_queue::run(
         client,
         ai,
-        inner.tools.join("agent"),
+        crate::paths::tools_root(Platform::RenCaiYa, &req.uid)?.join("agent"),
         slot,
     ));
 
@@ -1339,7 +1325,7 @@ fn handle_start_work(
         req.class_id,
         &req.course_name,
         req.items,
-        &ai.model,
+        &ai.solver_worker.model_id,
     )));
     // 「交付即存活」：先置真再 spawn，避免 worker 瞬时失败留下的状态被这里覆盖
     let snapshot = {
@@ -1349,11 +1335,13 @@ fn handle_start_work(
     };
     inner.state.put_work_queue(key, slot.clone());
 
+    let tools = crate::paths::tools_root(Platform::Chaoxing, &req.uid)?;
+    let dump = crate::paths::platform_work_dir(Platform::Chaoxing, &req.uid, "homework")?;
     tokio::spawn(crate::work_queue::run(
         session,
         ai,
-        inner.tools.join("agent"),
-        inner.tools.join("work"),
+        tools.join("agent"),
+        dump,
         slot,
     ));
 
@@ -1480,7 +1468,7 @@ fn handle_start_survey(
         &req.uid,
         &req.url,
         &req.course_name,
-        &ai.model,
+        &ai.solver_worker.model_id,
     )));
     let snapshot = {
         let mut guard = lock_slot(&slot);
@@ -1492,7 +1480,7 @@ fn handle_start_survey(
     tokio::spawn(crate::survey_queue::run(
         session,
         ai,
-        inner.tools.join("survey"),
+        crate::paths::tools_root(Platform::Chaoxing, &req.uid)?.join("survey"),
         slot,
     ));
 
@@ -1549,7 +1537,7 @@ fn handle_start_quiz(
         req.class_id,
         req.active_id,
         &req.course_name,
-        &ai.model,
+        &ai.solver_worker.model_id,
     )));
     let snapshot = {
         let mut guard = lock_slot(&slot);
@@ -1561,7 +1549,7 @@ fn handle_start_quiz(
     tokio::spawn(crate::quiz_queue::run(
         session,
         ai,
-        inner.tools.join("quiz"),
+        crate::paths::tools_root(Platform::Chaoxing, &req.uid)?.join("quiz"),
         slot,
     ));
 
@@ -2394,7 +2382,7 @@ pub fn launch_tool_process(request_path: &str) -> Result<()> {
 
 /// 停掉 `:agent` 工具进程。
 ///
-/// 只用在工具调用超时的兜底路径：`run_python` 的看门狗会先 `halt`，
+/// 只用在工具调用超时的兜底路径：安卓工具进程卡死时 `halt`，
 /// 但如果连看门狗都没起来（JNI 卡在初始化），这里至少让服务停下来，
 /// 下一次调用重新冷启动，不至于把后续所有工具调用一起拖死。
 #[cfg(target_os = "android")]

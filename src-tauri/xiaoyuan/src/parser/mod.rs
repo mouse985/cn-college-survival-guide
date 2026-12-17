@@ -3,6 +3,8 @@
 //! 两条实现路径，按目标平台分流，互不影响：
 //!   - 桌面端：Word 能打开的文档（docx / doc / rtf / odt / txt / wps）走 Word COM
 //!     导出 PDF，pdf 走 MuPDF，统一由 [`pdf::parse_pdf`] 取文本层与 200dpi 栅格；
+//!     docx 的文字颜色另从原文 `w:color` 直读（见 [`docx::colors`]），
+//!     采样只用于 PDF 输入；
 //!   - 安卓端：没有 Word COM，也不能用 mupdf-sys 的 make 构建，docx 由本 crate
 //!     的纯 Rust 解析器 [`docx`] 直接排版并栅格化；PDF 输入暂不支持。
 
@@ -71,6 +73,10 @@ fn parse_docx_input(input: &Path, work_dir: &Path) -> Result<ParsedDoc> {
 }
 
 /// 桌面端：任意 Word 可打开的文档 → 复制到工作目录 → Word 另存 PDF → MuPDF 解析。
+///
+/// 几何（行位、字号、基线）来自 PDF 文本层，与 Word 的真实版面一致；
+/// 颜色则回到原文：docx 的 `w:color` 精确可靠，直接按阅读顺序对齐到
+/// PDF 的每一行，采样只留给 PDF 输入与对不上的行。
 #[cfg(not(target_os = "android"))]
 fn parse_word_input(input: &Path, work_dir: &Path, extension: &str) -> Result<ParsedDoc> {
     std::fs::create_dir_all(work_dir).map_err(|e| crate::error::io(work_dir, e))?;
@@ -80,14 +86,109 @@ fn parse_word_input(input: &Path, work_dir: &Path, extension: &str) -> Result<Pa
     let local = work_dir.join(format!("input.{extension}"));
     std::fs::copy(input, &local).map_err(|e| crate::error::io(input, e))?;
     let out = work_dir.join("source.pdf");
-    let outcome = word::to_pdf(&local, &out).and_then(|()| pdf::parse_pdf(&out));
-    // 无论成败都清理临时副本：Word 已经退出，任务目录里不留输入文件
-    if let Err(error) = std::fs::remove_file(&local) {
-        if outcome.is_ok() {
-            return Err(crate::error::io(&local, error));
+    let result = word::to_pdf(&local, &out).and_then(|()| pdf::parse_pdf(&out));
+    let mut parsed = match result {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let _ = std::fs::remove_file(&local);
+            return Err(error);
+        }
+    };
+    if extension == "docx" {
+        let stream = docx::colors::stream(&local)?;
+        apply_color_stream(&mut parsed, &stream);
+    }
+    std::fs::remove_file(&local).map_err(|e| crate::error::io(&local, e))?;
+    Ok(parsed)
+}
+
+/// 把 docx 原文颜色流对齐到 PDF 文本行的每个字符。
+///
+/// 两个文档同一份内容、两种顺序表示：PDF 行按 MuPDF 的块序（即阅读顺序），
+/// 颜色流按 document.xml 的文档顺序，因此用一个只前进的游标顺序匹配，
+/// 不会回到早前出现过的重复短语。对齐失败的行（页眉页脚、自动页码、
+/// 域字段）保留采样色——几何与正文颜色仍正确，只是那一行的颜色是猜的。
+#[cfg(not(target_os = "android"))]
+fn apply_color_stream(doc: &mut ParsedDoc, stream: &[(char, [u8; 3])]) {
+    let stream: Vec<(char, [u8; 3])> = stream
+        .iter()
+        .filter(|(ch, _)| !ch.is_whitespace())
+        .copied()
+        .collect();
+    let mut cursor = 0usize;
+    for page in &mut doc.pages {
+        for line in &mut page.lines {
+            let text: Vec<char> = line
+                .text
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect();
+            if text.is_empty() {
+                continue;
+            }
+            let Some((position, skip_head, body_len)) = locate(&stream, &text, cursor) else {
+                continue;
+            };
+            for (index, ch) in line.chars.iter_mut().enumerate() {
+                let offset = index as i64 - skip_head as i64;
+                if offset >= 0 && (offset as usize) < body_len {
+                    ch.color = stream[position + offset as usize].1;
+                }
+            }
+            line.color = line.chars.first().map(|ch| ch.color).unwrap_or(line.color);
+            cursor = position + body_len;
         }
     }
-    outcome
+}
+
+/// 在颜色流里定位一行文字，返回 (命中位置, 裁掉的行首字符数, 匹配长度)。
+///
+/// 自动编号、页眉装饰会让 PDF 行首/行尾多出颜色流里没有的字符；
+/// 首尾各允许裁掉最多 4 个字再匹配，裁掉的部分保留采样色。
+#[cfg(not(target_os = "android"))]
+fn locate(
+    stream: &[(char, [u8; 3])],
+    text: &[char],
+    from: usize,
+) -> Option<(usize, usize, usize)> {
+    for skip_head in 0..=4usize {
+        if skip_head >= text.len() {
+            break;
+        }
+        let body = &text[skip_head..];
+        for skip_tail in 0..=4usize {
+            if skip_head + skip_tail >= text.len() {
+                break;
+            }
+            let body = &body[..body.len() - skip_tail];
+            if let Some(position) = find_from(stream, body, from) {
+                return Some((position, skip_head, body.len()));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "android"))]
+fn find_from(
+    stream: &[(char, [u8; 3])],
+    body: &[char],
+    from: usize,
+) -> Option<usize> {
+    if body.is_empty() || stream.len() < body.len() {
+        return None;
+    }
+    let last = stream.len() - body.len();
+    for position in from.min(last + 1)..=last {
+        if stream[position..position + body.len()]
+            .iter()
+            .map(|(ch, _)| *ch)
+            .eq(body.iter().copied())
+        {
+            return Some(position);
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "android")]

@@ -66,10 +66,13 @@ pub struct RealSolver {
 }
 
 impl RealSolver {
-    pub fn new(cfg: &crate::ai_store::AiConfig) -> Result<Self> {
+    pub fn new(
+        cfg: &crate::ai_store::ResolvedModel,
+        scopes: crate::ai_store::ThinkingScopes,
+    ) -> Result<Self> {
         Ok(Self {
-            inner: DeepSeekSolver::new(cfg)?,
-            review: cfg.thinking_scopes.review,
+            inner: DeepSeekSolver::new(cfg, scopes)?,
+            review: scopes.review,
         })
     }
 
@@ -176,7 +179,7 @@ impl ReplaySolver {
     /// ```json
     /// [
     ///   {"kind":"text","text":"最终答案"},
-    ///   {"kind":"chat","content":"","tool_calls":[{"name":"run_python","arguments":{}}]}
+    ///   {"kind":"chat","content":"","tool_calls":[{"name":"apply_patch","arguments":{}}]}
     /// ]
     /// ```
     pub fn from_turns(turns: &Value, level: ThinkingLevel) -> Result<Self> {

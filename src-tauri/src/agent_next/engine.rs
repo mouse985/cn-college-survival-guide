@@ -21,14 +21,16 @@ use crate::api::deepseek::ChatTurn;
 use crate::error::{AppError, Result};
 use crate::models::StudentProfile;
 
-use super::context::{self, ProgressNotes};
+use crate::context_adapters::answer::AnswerContext;
 use super::progress::{AgentEvent, NoopSink, ProgressSink};
+use super::receipt;
 use super::report;
 use super::solver::Solver;
+use super::supervisor::{ControlSupervisor, ObserveRequest, SupervisorOutcome, instruct_message};
 use super::tooling::{self, ToolHost};
 use super::trajectory::Trajectory;
 use super::verify;
-use super::{echo, prompt, sanitize};
+use super::{echo, prompt, sanitize, sanitize_plain};
 
 /// 普通题的轮数硬上限
 const MAX_STEPS_PLAIN: usize = 8;
@@ -51,6 +53,9 @@ const MAX_REWORK: usize = 1;
 
 /// 单个工具调用的硬上限
 const TOOL_TIMEOUT: Duration = Duration::from_secs(320);
+
+/// 单题工具调用总熔断：只在模型真正失控时兜底，不作为"轮数上限"
+const MAX_TOOL_CALLS: usize = 60;
 
 /// 本题最多允许多少轮工具调用（提示词里的数字直接取这里）
 pub fn budget(deliverable: Deliverable) -> usize {
@@ -144,6 +149,9 @@ fn thinking_for_question(base: ThinkingLevel, text: &str) -> ThinkingLevel {
     }
 }
 
+/// 输出预算被思考占满时的补救指令之前的常量：主控指挥官每题可用指令条数
+const SUPERVISOR_INSTRUCTS: usize = 3;
+
 /// 跑一题主观题
 ///
 /// `task_dir` 是本题独占的产物目录；本函数不读全局状态，可在评测里反复调用。
@@ -168,6 +176,7 @@ pub async fn run<S: Solver, T: ToolHost>(
         qid,
         &NoopSink,
         None,
+        None,
     )
     .await
 }
@@ -175,7 +184,9 @@ pub async fn run<S: Solver, T: ToolHost>(
 /// 带观测与取消的版本
 ///
 /// `sink` 在每个模型回合、每次工具调用、每次结构验证后收到事件；
-/// `cancel` 由主控持有，置位后循环在下一轮顶部退出（不提交半成品）。
+/// `cancel` 由主控持有，置位后循环在下一轮顶部退出（不提交半成品）；
+/// `supervisor` 是主控指挥官：每轮观察做题过程，必要时向做题端提要求
+/// （每题 ≤ [`SUPERVISOR_INSTRUCTS`] 条）或提前收题。None = 无指挥。
 pub async fn run_with<S: Solver, T: ToolHost>(
     solver: &S,
     tools: &T,
@@ -187,10 +198,14 @@ pub async fn run_with<S: Solver, T: ToolHost>(
     qid: &str,
     sink: &dyn ProgressSink,
     cancel: Option<&AtomicBool>,
+    supervisor: Option<&ControlSupervisor<'_>>,
 ) -> Result<AgentAnswer> {
     let started = Instant::now();
     let deadline_at = started + deadline(deliverable);
     let traj = Trajectory::open(task_dir, qid, deliverable);
+    let question_text = content_text(&content);
+    let mut instructs_left = SUPERVISOR_INSTRUCTS;
+    let mut last_truncated = false;
 
     let base = thinking_for_question(solver.thinking_level(), &content_text(&content));
     let mut level = match (deliverable, base) {
@@ -205,25 +220,27 @@ pub async fn run_with<S: Solver, T: ToolHost>(
         base_definitions.retain(|def| !tooling::is_web_definition(def));
     }
 
-    let mut messages = vec![
-        json!({
-            "role": "system",
-            "content": prompt::system_prompt(
-                deliverable,
-                judge,
-                student,
-                crate::runtime::current(),
-                budget(deliverable),
-            )?,
-        }),
-        json!({"role": "user", "content": content}),
-    ];
+    let mut system_prompt = prompt::system_prompt(deliverable, judge, student, budget(deliverable))?;
+    let mut context = AnswerContext::open(task_dir)?;
+    if context.context_tools_enabled() {
+        let rules = crate::context::nudge::context_system_section(
+            &crate::context_adapters::answer::answer_profile()
+                .compression
+                .config,
+        );
+        if !rules.is_empty() {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(&rules);
+        }
+        base_definitions.extend(context.context_tool_definitions());
+    }
+    context.append_initial(&system_prompt, &content)?;
 
     let final_kind = verify::final_kind(deliverable);
+    // 轮数不再作为失败条件：科研助手就没有"跑满 N 轮"的收口，做题侧同样
+    // 只用「无进展」「工具总量」「墙钟」三类护栏。
     let max_steps = budget(deliverable);
-    // 单题工具调用总熔断：不按工具限次，只在模型失控时兜底。
-    // 正常题目的工具调用数远小于这个量级（真实主考 8 题合计 33 次）。
-    let tool_fuse = max_steps * 4;
+    let tool_fuse = MAX_TOOL_CALLS;
 
     let mut artifacts: Vec<Artifact> = Vec::new();
     let mut artifact_ready = false;
@@ -245,11 +262,10 @@ pub async fn run_with<S: Solver, T: ToolHost>(
     // 出现过的 stdout 行与产物路径：判断「这次有没有新东西」
     let mut seen_lines: HashSet<String> = HashSet::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-    let mut notes = ProgressNotes::new();
     let mut stats = Stats::default();
 
-    for step in 0..max_steps {
-        let remaining_steps = max_steps - step;
+    for step in 0.. {
+        let remaining_steps = max_steps.saturating_sub(step);
         // 主控叫停：置位后不提交半成品，直接以可归因的错误结束
         if cancel.map(|flag| flag.load(Ordering::Relaxed)).unwrap_or(false) {
             traj.notice(step + 1, "cancelled");
@@ -277,6 +293,55 @@ pub async fn run_with<S: Solver, T: ToolHost>(
             )));
         }
 
+        // 主控指挥官：观察上一步（模型写了什么、工具结果、产物、空转、截断），
+        // 自主决定沉默 / 提要求 / 提前收题。指令注入下一轮对话；收题不交半成品。
+        if let Some(sup) = supervisor {
+            if step > 0 && instructs_left > 0 {
+                let observe_req = ObserveRequest {
+                    question_text: question_text.clone(),
+                    scene: String::new(),
+                    step: step + 1,
+                    tool_calls: stats.tool_calls,
+                    artifacts: artifacts.len(),
+                    idle,
+                    tool_failures,
+                    truncated: last_truncated,
+                    instructs_left,
+                };
+                match sup.observe(&observe_req).await {
+                    SupervisorOutcome::Silence => {}
+                    SupervisorOutcome::Instruct(msg) => {
+                        instructs_left -= 1;
+                        context.push_message(&instruct_message(&msg))?;
+                        traj.notice(step + 1, "supervisor_instruct");
+                        crate::diag::log(
+                            "agent_next",
+                            &format!("主控指令注入（第 {step} 轮后）：{msg}"),
+                        );
+                    }
+                    SupervisorOutcome::Finish(reason) => {
+                        traj.notice(step + 1, "supervisor_finish");
+                        traj.summary(
+                            stats.steps,
+                            stats.tool_calls,
+                            stats.failures,
+                            final_kind.map(|kind| kind.label()),
+                            report::EXIT_CANCELLED,
+                        );
+                        // 收题不交半成品：已产出附件则用兜底摘要，否则报错
+                        if artifact_ready {
+                            return Ok(AgentAnswer {
+                                text: fallback_text(deliverable),
+                                artifacts,
+                                deliverable,
+                            });
+                        }
+                        return Err(AppError::Api(format!("主控提前收题：{reason}")));
+                    }
+                }
+            }
+        }
+
         let idle_closed = idle >= MAX_IDLE;
         let tools_closed =
             artifact_ready || tool_failures >= MAX_TOOL_FAILURES || idle_closed || fuse_blown;
@@ -289,7 +354,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                 .cloned()
                 .collect();
         }
-        // 执行层白名单：网关会透传模型自己编的工具名（真机见到 document 题调 run_python），
+        // 执行层白名单：网关会透传模型自己编的工具名，
         // 不校验就等于「没发给它的工具也能跑」。
         let offered: HashSet<String> = active_defs
             .iter()
@@ -315,7 +380,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
             } else {
                 "工具已经连续多次失败，不要再调用任何工具。请用题面已知信息直接作答；确实需要数据才能完成时，明确说明缺少什么。"
             };
-            messages.push(json!({"role": "system", "content": text}));
+            context.push_message(&json!({"role": "system", "content": text}))?;
             traj.notice(
                 step + 1,
                 if idle_closed { "idle_closed" } else { "tools_closed" },
@@ -328,7 +393,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
         let tight = remaining_steps <= finalize_reserve(deliverable)
             || remaining.as_secs_f64() < deadline(deliverable).as_secs_f64() * 0.3;
         if final_kind.is_some() && !artifact_ready && !finalize_sent && tight && remaining_steps > 1 {
-            messages.push(json!({
+            context.push_message(&json!({
                 "role": "system",
                 "content": format!(
                     "只剩 {remaining_steps} 轮工具调用。立刻停止探索数据，不要再跑新的核对脚本。\
@@ -336,28 +401,47 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                      这一轮就要开始产出，不要在参数里写大段新分析。",
                     missing_artifact_instruction(deliverable)
                 )
-            }));
+            }))?;
             traj.notice(step + 1, "finalize");
             finalize_sent = true;
         }
         if final_kind.is_some() && !artifact_ready && !last_round_sent && remaining_steps <= 2 {
-            messages.push(json!({
+            context.push_message(&json!({
                 "role": "system",
                 "content": "这是最后一轮：必须立刻调用最终工具生成附件，任何其它调用都会让本题失败。"
-            }));
+            }))?;
             traj.notice(step + 1, "last_round");
             last_round_sent = true;
         }
 
-        // 发请求前的压缩：笔记固定一条，旧回执截断
-        notes.inject(&mut messages);
-        context::shrink(&mut messages, level);
+        let prepared = context.prepare(level)?;
+        let messages = prepared.messages;
+        if prepared.report.over_budget || !prepared.report.actions.is_empty() {
+            crate::diag::log(
+                "agent_next",
+                &format!(
+                    "上下文第{}轮 estimate={}/{} rendered={} over={} pinned_over={} actions={:?}",
+                    step + 1,
+                    prepared.report.estimated_tokens,
+                    prepared.report.limit,
+                    prepared.report.rendered,
+                    prepared.report.over_budget,
+                    prepared.report.over_budget_pinned,
+                    prepared.report.actions,
+                ),
+            );
+        }
 
         let model_started = Instant::now();
+        let model_start_ms = crate::diag::now_ms();
+        let mut first_delta_ms = 0i64;
         // 流式回调只做展示，不参与判定：模型这次到底给没给答案，仍以完整 ChatTurn 为准。
         // 思考与正文分开送：reasoning_content 是模型「怎么想」的唯一可见证据，
         // 过去只累积不回传，悬浮窗就只能干等。
         let mut on_delta = |kind: crate::api::deepseek::StreamKind, text: &str| {
+            if first_delta_ms == 0 {
+                first_delta_ms = crate::diag::now_ms();
+            }
             let event = match kind {
                 crate::api::deepseek::StreamKind::Content => AgentEvent::Token {
                     text: text.to_string(),
@@ -415,6 +499,17 @@ pub async fn run_with<S: Solver, T: ToolHost>(
         };
         stats.steps += 1;
         let model_elapsed = model_started.elapsed().as_millis();
+        crate::diag::log(
+            "agent_next",
+            &format!(
+                "[lat] 第{}轮 模型 首片{}ms 总{}ms 工具{}个 截断={}",
+                step + 1,
+                if first_delta_ms == 0 { -1 } else { first_delta_ms - model_start_ms },
+                model_elapsed,
+                turn.tool_calls.len(),
+                turn.truncated
+            ),
+        );
         traj.model(
             step + 1,
             &format!("{level:?}"),
@@ -427,6 +522,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
             step: step + 1,
             elapsed_ms: model_elapsed as u64,
         });
+        last_truncated = turn.truncated;
 
         // 思考把输出预算吃光：关档并保持到本题结束（服务端要求历史回传 reasoning_content）
         if turn.truncated && turn.tool_calls.is_empty() && turn.content.trim().is_empty() {
@@ -448,10 +544,10 @@ pub async fn run_with<S: Solver, T: ToolHost>(
             if level != ThinkingLevel::Off {
                 level = ThinkingLevel::Off;
             }
-            messages.push(json!({
+            context.push_message(&json!({
                 "role": "system",
                 "content": empty_budget_instruction(deliverable),
-            }));
+            }))?;
             continue;
         }
 
@@ -472,31 +568,37 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                         .into(),
                 ));
             }
-            messages.push(json!({
+            context.push_message(&json!({
                 "role": "system",
                 "content": "你上一次的输出达到长度上限被服务端截断，工具收到的参数是不完整的 JSON，无法执行。\
                             请把正文压缩到 3000 字以内再调用一次：只保留结论、关键数字和必要的图表说明，\
                             不要重复原文，也不要在参数里写大段代码。"
-            }));
+            }))?;
             continue;
         }
 
         if turn.tool_calls.is_empty() {
-            let text = sanitize(&turn.content);
+            // 纯文本交付：额外剥掉 Markdown 结构符号（加粗/列表/标题），
+            // 答题框里不该出现这些排版痕迹；代码/文档交付保持原清洗。
+            let text = if deliverable == Deliverable::Text {
+                sanitize_plain(&turn.content)
+            } else {
+                sanitize(&turn.content)
+            };
             // 要求交附件却一个都没产出：先返工一次，仍不产出才认定失败
             if final_kind.is_some() && !artifact_ready {
-                if rework_retries < MAX_REWORK && step + 1 < max_steps {
+                if rework_retries < MAX_REWORK {
                     rework_retries += 1;
                     let kind = final_kind.map(|kind| kind.label()).unwrap_or("附件");
-                    messages.push(echo(&turn, &text));
-                    messages.push(json!({
+                    context.push_message(&echo(&turn, &text))?;
+                    context.push_message(&json!({
                         "role": "system",
                         "content": format!(
                             "本题要求提交{kind}，但你还没有产出任何{kind}文件。{}\
                              现在立刻调用最终工具生成附件，不要再写一遍总结。",
                             missing_artifact_instruction(deliverable)
                         )
-                    }));
+                    }))?;
                     traj.notice(step + 1, "rework");
                     continue;
                 }
@@ -521,10 +623,10 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                     ok: false,
                     detail: reason.clone(),
                 });
-                if rework_retries < MAX_REWORK && step + 1 < max_steps {
+                if rework_retries < MAX_REWORK {
                     rework_retries += 1;
-                    messages.push(echo(&turn, &text));
-                    messages.push(json!({
+                    context.push_message(&echo(&turn, &text))?;
+                    context.push_message(&json!({
                         "role": "system",
                         "content": format!(
                             "你刚才的交付没有通过自检：{reason}\n\
@@ -532,7 +634,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                              已经做过的分析不要重复。",
                             final_kind.map(|kind| kind.label()).unwrap_or("附件")
                         )
-                    }));
+                    }))?;
                     // 丢掉旧的成品，只保留中间图（Word 里还要用）
                     artifacts.retain(|item| item.provisional);
                     artifact_ready = false;
@@ -561,7 +663,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                 text
             };
             // 检查回合：只让模型对照题面复核一次，不给工具；失败按已有正文交
-            let text = review(solver, &messages, &turn, &text, solver.review_level()).await;
+            let text = review(solver, &messages, &turn, &text, solver.review_level(), sink).await;
             traj.summary(
                 stats.steps,
                 stats.tool_calls,
@@ -592,7 +694,8 @@ pub async fn run_with<S: Solver, T: ToolHost>(
             traj.notice(step + 1, "tool_after_close");
             if artifact_ready {
                 let text = fallback_text(deliverable);
-                let text = review(solver, &messages, &turn, &text, solver.review_level()).await;
+                let text =
+                    review(solver, &messages, &turn, &text, solver.review_level(), sink).await;
                 traj.summary(
                     stats.steps,
                     stats.tool_calls,
@@ -619,7 +722,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
         }
 
         // 原样回填 assistant 消息：tool_calls 结构丢了下一轮就 400
-        messages.push(turn.raw_message.clone());
+        context.push_message(&turn.raw_message)?;
 
         let mut advanced = false;
         for call in &turn.tool_calls {
@@ -630,7 +733,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                 tooling::normalize_arguments(&call.arguments)
             );
             if !seen_calls.insert(signature) {
-                messages.push(json!({
+                context.push_message(&json!({
                     "role": "tool",
                     "tool_call_id": call.id,
                     "content": json!({
@@ -638,7 +741,7 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                         "error": "相同工具和参数已经执行过，请直接给出最终答案，不要重复调用"
                     })
                     .to_string(),
-                }));
+                }))?;
                 traj.tool(
                     step + 1,
                     &call.name,
@@ -662,11 +765,11 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                     "工具 {} 本次请求没有提供（联网配额已用完，或该工具不存在）。请用已提供的工具或直接作答",
                     call.name
                 );
-                messages.push(json!({
+                context.push_message(&json!({
                     "role": "tool",
                     "tool_call_id": call.id,
                     "content": json!({"ok": false, "error": error}).to_string(),
-                }));
+                }))?;
                 traj.tool(
                     step + 1,
                     &call.name,
@@ -708,11 +811,11 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                 None
             };
             if let Some(error) = guard_error {
-                messages.push(json!({
+                context.push_message(&json!({
                     "role": "tool",
                     "tool_call_id": call.id,
                     "content": json!({"ok": false, "error": error}).to_string(),
-                }));
+                }))?;
                 traj.tool(
                     step + 1,
                     &call.name,
@@ -727,52 +830,73 @@ pub async fn run_with<S: Solver, T: ToolHost>(
             }
             usage.insert(call.name.clone(), used + 1);
 
-            // run_python 会先把脚本写成文件，这个文件不算「工具产出」，
-            // 否则每次换文件名重跑都会被误判成有效调用。
-            let excluded = if call.name == "run_python" {
-                Some(run_python_file(&call.arguments))
-            } else {
-                None
-            };
-            let before = dir_signature(task_dir, excluded.as_deref());
+            let before = dir_signature(task_dir);
             let tool_started = Instant::now();
-            let outcome = match tokio::time::timeout(
-                TOOL_TIMEOUT,
-                tools.run(&call.name, &call.arguments, task_dir),
-            )
-            .await
+            let outcome = if context.context_tools_enabled()
+                && crate::context::compress_tools::is_context_tool_name_for(
+                    &call.name,
+                    &crate::context_adapters::answer::answer_profile()
+                        .compression
+                        .config,
+                )
             {
-                Ok(result) => result,
-                Err(_) => Err(AppError::Api(format!(
-                    "工具执行超过 {} 秒，已中止",
-                    TOOL_TIMEOUT.as_secs()
-                ))),
+                match context.execute_context_tool(&call.name, &call.arguments, Some(&call.id)) {
+                    Ok(Some(outcome)) => Ok(ToolOutcome {
+                        content: outcome.content,
+                        artifacts: Vec::new(),
+                    }),
+                    Ok(None) => Err(AppError::Api(format!(
+                        "上下文工具不可用：{}",
+                        call.name
+                    ))),
+                    Err(error) => Err(error),
+                }
+            } else {
+                match tokio::time::timeout(
+                    TOOL_TIMEOUT,
+                    tools.run(&call.name, &call.arguments, task_dir),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(AppError::Api(format!(
+                        "工具执行超过 {} 秒，已中止",
+                        TOOL_TIMEOUT.as_secs()
+                    ))),
+                }
             };
 
             let receipt = match outcome {
                 Ok(outcome) => {
                     tool_failures = 0;
                     last_tool_error = None;
-                    // 工作区真的变了，才允许同一段 run_python 重跑
-                    if matches!(call.name.as_str(), "write_file" | "install_packages") {
-                        seen_calls.retain(|signature| !signature.starts_with("run_python\n"));
-                    }
                     let ToolOutcome {
                         content: raw,
                         artifacts: produced,
                     } = outcome;
                     // 空转判定：工作区变了 / stdout 有新行 / 出现新产物路径，三选一即有效
-                    let after = dir_signature(task_dir, excluded.as_deref());
-                    let novel_output = context::novel_stdout(&raw, &mut seen_lines);
+                    let after = dir_signature(task_dir);
+                    let novel_output = receipt::novel_stdout(&raw, &mut seen_lines);
                     let new_artifact = produced
                         .iter()
                         .any(|artifact| !seen_paths.contains(&artifact.path));
                     let productive = before != after || novel_output || new_artifact;
 
-                    let tail = context::stdout_tail(&raw, 3);
-                    let detail = context::outcome_digest(&produced, tail.as_deref());
+                    let tail = receipt::stdout_tail(&raw, 3);
+                    let detail = receipt::outcome_digest(&produced, tail.as_deref());
                     let tool_elapsed = tool_started.elapsed().as_millis();
                     let artifact_count = produced.len();
+                    crate::diag::log(
+                        "agent_next",
+                        &format!(
+                            "[lat] 第{}轮 工具 {} {}ms 产物{}个 推进={}",
+                            step + 1,
+                            call.name,
+                            tool_elapsed,
+                            artifact_count,
+                            productive
+                        ),
+                    );
                     traj.tool(
                         step + 1,
                         &call.name,
@@ -820,14 +944,14 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                             ),
                         );
                     }
-                    notes.record(&call.name, true, &detail);
+                    context.record_tool(&call.name, true, &detail)?;
                     tooling::enrich_receipt(&call.name, deliverable, raw)
                 }
                 Err(e) => {
                     tool_failures += 1;
                     stats.failures += 1;
                     last_tool_error = Some(format!("{}: {e}", call.name));
-                    notes.record(&call.name, false, "");
+                    context.record_tool(&call.name, false, "")?;
                     let tool_elapsed = tool_started.elapsed().as_millis();
                     traj.tool(
                         step + 1,
@@ -862,11 +986,11 @@ pub async fn run_with<S: Solver, T: ToolHost>(
                 }
             };
 
-            messages.push(json!({
+            context.push_message(&json!({
                 "role": "tool",
                 "tool_call_id": call.id,
                 "content": receipt,
-            }));
+            }))?;
         }
 
         if advanced {
@@ -874,21 +998,21 @@ pub async fn run_with<S: Solver, T: ToolHost>(
         } else {
             stagnant += 1;
             if stagnant >= 2 && final_kind.is_some() && !artifact_ready && !finalize_sent {
-                messages.push(json!({
+                context.push_message(&json!({
                     "role": "system",
                     "content": format!(
                         "连续两轮没有推进任何交付里程碑（没有新产物、没有新的成功回执）。\
                          立刻停止试探，按下面的步骤收口：{}",
                         missing_artifact_instruction(deliverable)
                     )
-                }));
+                }))?;
                 traj.notice(step + 1, "stagnant");
                 finalize_sent = true;
             }
         }
 
-        // 最后一轮还只调工具没给答案：附件已产出就收尾，否则报错
-        if step + 1 == max_steps {
+        // 工具调用总量到顶：附件已产出就收尾，否则报错
+        if stats.tool_calls >= tool_fuse {
             if artifact_ready && verify::structure(deliverable, &artifacts, task_dir).is_none() {
                 traj.verify("structure", true, "");
             sink.on(AgentEvent::Verify {
@@ -918,10 +1042,10 @@ pub async fn run_with<S: Solver, T: ToolHost>(
             );
             return Err(AppError::Api(match last_tool_error {
                 Some(error) => format!(
-                    "智能体连续 {max_steps} 轮都在调用工具，未给出最终答案；\
+                    "本题工具调用达到 {tool_fuse} 次上限，仍未给出最终答案；\
                      最后一次工具失败：{error}"
                 ),
-                None => format!("智能体连续 {max_steps} 轮都在调用工具，未给出最终答案"),
+                None => format!("本题工具调用达到 {tool_fuse} 次上限，仍未给出最终答案"),
             }));
         }
     }
@@ -967,32 +1091,19 @@ fn definition_allowed(def: &Value, usage: &HashMap<String, usize>) -> bool {
     true
 }
 
-/// run_python 落盘的脚本文件名：它不算工具产出，不参与空转判定
-fn run_python_file(arguments: &str) -> String {
-    serde_json::from_str::<Value>(arguments)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("file_name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "main.py".to_string())
-}
-
 /// 工作区签名：文件名 + 大小 + 修改时间
 ///
 /// 不读文件内容：一道题的产物可能有 13MB 的 docx，每次调用都哈希代价太高；
 /// 改内容必然改修改时间，够用来判断「有没有变化」。
-fn dir_signature(dir: &Path, exclude: Option<&str>) -> String {
+fn dir_signature(dir: &Path) -> String {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return String::new();
     };
     let mut items = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        // 轨迹是本模块自己写的；exclude 是 run_python 刚落盘的脚本
-        if name == "trajectory.jsonl" || exclude == Some(name.as_str()) {
+        // 轨迹是本模块自己写的，不算工具产出
+        if name == "trajectory.jsonl" {
             continue;
         }
         let meta = entry.metadata().ok();
@@ -1008,13 +1119,15 @@ fn dir_signature(dir: &Path, exclude: Option<&str>) -> String {
     items.join("|")
 }
 
-/// 检查回合：复核完整性，不调工具；失败按已有正文交
+/// 检查回合：复核完整性，不调工具；失败按已有正文交。
+/// 同样走流式：这是最终答案的真实生成过程（复核可能改写正文），必须可见。
 async fn review<S: Solver>(
     solver: &S,
     messages: &[Value],
     turn: &ChatTurn,
     text: &str,
     level: ThinkingLevel,
+    sink: &dyn ProgressSink,
 ) -> String {
     const CHECK_PROMPT: &str = "复核上面的答案：是否答全了题目的每一问、数字是否来自真实运行结果、该交的附件是否已经产出。\
         不要输出任何检查过程、评价、结论或说明，不要出现「有问题」「原答案」「修正如下」「检查完毕」这类话。\
@@ -1022,9 +1135,20 @@ async fn review<S: Solver>(
     let mut review = messages.to_vec();
     review.push(echo(turn, text));
     review.push(json!({"role": "system", "content": CHECK_PROMPT}));
+    let mut on_delta = |kind: crate::api::deepseek::StreamKind, text: &str| {
+        let event = match kind {
+            crate::api::deepseek::StreamKind::Content => AgentEvent::Token {
+                text: text.to_string(),
+            },
+            crate::api::deepseek::StreamKind::Reasoning => AgentEvent::Think {
+                text: text.to_string(),
+            },
+        };
+        sink.on(event)
+    };
     match tokio::time::timeout(
         model_timeout(level),
-        solver.chat_messages_with(&review, None, level),
+        solver.chat_messages_stream_with(&review, None, level, &mut on_delta),
     )
     .await
     {
@@ -1090,8 +1214,8 @@ fn empty_budget_instruction(deliverable: Deliverable) -> &'static str {
     match deliverable {
         Deliverable::Project => {
             "你上一次的输出在发出工具调用之前就达到了长度上限（推理占满了预算）。\
-             本轮立刻停止长篇推演：只调用一次 write_file 写一个文件，单文件不超过 150 行，\
-             参数里只放源码，不要附带解释；写完后下一轮再写下一个文件。"
+             本轮立刻停止长篇推演：只调用一次 apply_patch 写一个文件（*** Add File: 相对路径），单文件不超过 150 行，\
+             参数里只放补丁，不要附带解释；写完后下一轮再写下一个文件。"
         }
         Deliverable::Document
         | Deliverable::DocumentWithImage
@@ -1121,14 +1245,15 @@ fn missing_artifact_instruction(deliverable: Deliverable) -> &'static str {
              然后调用 markdown_to_docx 生成 Word；图表本身不会自动进文档。"
         }
         Deliverable::DocumentCode => {
-            "先调用 code_shot：一次会返回代码截图与终端运行结果截图两张，figures 里还有数据图表。\
+            "先用 shell 真实运行脚本，再调用 code_shot（file_path 传源码文件）：\
+             一次会返回代码截图与终端运行结果截图两张；\
+             数据图表由脚本里 plt.savefig 落盘，也是工作区里的 PNG。\
              把正文写成 Markdown，用 ![说明](图片绝对路径) 把代码截图、终端截图和图表都按顺序插进正文，\
              再调用 markdown_to_docx 生成 Word。少一张都会被判为漏交。"
         }
         Deliverable::Project => {
-            "先用 write_file 把每个源文件写完整（一个文件一次）；\
-             再用 run_python 真跑入口脚本（file_name 与入口文件同名、code 传完整入口源码），\
-             接着用 code_shot 生成代码截图与终端运行结果截图；\
+            "先用 apply_patch 把每个源文件写完整（*** Add File: 相对路径，一个文件一次）；\
+             再用 shell 真实运行入口脚本，然后调 code_shot（file_path 传入口脚本文件名，终端截图自动取最近一次运行记录）；\
              最后把两张截图用 ![说明](图片绝对路径) 写进正文，调用 markdown_to_docx 生成 Word 报告。"
         }
         Deliverable::Image | Deliverable::CodeRun => {

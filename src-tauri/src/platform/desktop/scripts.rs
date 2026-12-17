@@ -201,20 +201,16 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
     box.style.display = "block";
   }
 
-  // ---- 4. 隐蔽浮层：一个点、几条弹幕、一圈呼吸灯 ----
+  // ---- 4. 隐蔽浮层：一个点、一圈呼吸灯 ----
   //
   // 设计目标只有一条：别被看见。
   //   · 点   —— 9px，颜色贴着页面留白的灰度，能拖到任意位置，位置记在 localStorage
-  //   · 弹幕 —— 只在出结果时从右边飘过几条，几秒后自己消失，不占任何版面
   //   · 呼吸灯 —— 接管作答期间窗口四边微亮，用「边缘的光」代替面板
   //
-  // 三层都不吃点击：容器 pointer-events:none，只有那个点可点，
+  // 过程反馈不在这里飘字：弹幕已取消，进度与模型输出统一进系统悬浮窗。
+  // 两层都不吃点击：容器 pointer-events:none，只有那个点可点，
   // 而且点只有 9px，压不到页面上任何一排按钮。
   var HOT_KEY = "qqHotPos";
-  var COLOR = { ok: "#17694A", warn: "#8E6413", dim: "#7A8B82", done: "#14352A" };
-  var LANES = [0.12, 0.20, 0.29, 0.38, 0.58, 0.70];
-  var laneFree = [0, 0, 0, 0, 0, 0];
-  var dmRoot = null;
   var glowEl = null;
   var glowTimer = null;
   var glowBright = false;
@@ -222,12 +218,6 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
 
   function ensureLayer() {
     if (!document.body) return false;
-    if (!dmRoot) {
-      dmRoot = document.createElement("div");
-      dmRoot.id = "__qqDm";
-      dmRoot.style.cssText = "position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483641;pointer-events:none;overflow:hidden;contain:strict";
-      document.body.appendChild(dmRoot);
-    }
     if (!glowEl) {
       glowEl = document.createElement("div");
       glowEl.id = "__qqGlow";
@@ -235,41 +225,6 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
       document.body.appendChild(glowEl);
     }
     return true;
-  }
-
-  // 弹幕：用 rAF 手动跑，不写 @keyframes —— 站点 CSP 常常连 style 标签都拦，
-  // 但拦不住元素上的行内 style 与脚本里的 transform。
-  function say(text, tone) {
-    if (!text || !ensureLayer()) return;
-    var el = document.createElement("i");
-    el.textContent = String(text);
-    el.style.cssText = "position:absolute;left:0;top:0;width:max-content;max-width:86vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:500 12.5px/1.5 'PingFang SC','Microsoft YaHei',system-ui,sans-serif;letter-spacing:.02em;color:" + (COLOR[tone] || COLOR.dim) + ";text-shadow:0 0 6px rgba(255,255,255,.96),0 0 2px rgba(255,255,255,.9);transform:translate3d(100vw,0,0);opacity:0;will-change:transform,opacity";
-    dmRoot.appendChild(el);
-    var wide = el.offsetWidth || 240;
-
-    // 挑一条最久没用的轨道，避免几条弹幕叠成一坨
-    var lane = 0;
-    for (var i = 1; i < LANES.length; i++) if (laneFree[i] < laneFree[lane]) lane = i;
-    laneFree[lane] = performance.now();
-    // 弹幕也走可视区：按布局视口算的话，安卓上会有半条飘在可视区外面
-    var vb = viewBox();
-    var y = Math.round(vb.top + vb.h * LANES[lane]);
-    var dur = 5200 * (0.9 + Math.random() * 0.25);
-    var t0 = performance.now();
-
-    function step(now) {
-      var k = (now - t0) / dur;
-      if (k >= 1 || !el.parentNode) {
-        if (el.parentNode) el.parentNode.removeChild(el);
-        return;
-      }
-      var x = vb.left + vb.w - k * (vb.w + wide + 60);
-      var fade = k < 0.08 ? k / 0.08 : (k > 0.84 ? (1 - k) / 0.16 : 1);
-      el.style.transform = "translate3d(" + x.toFixed(1) + "px," + y + "px,0)";
-      el.style.opacity = (fade * 0.66).toFixed(3);
-      requestAnimationFrame(step);
-    }
-    requestAnimationFrame(step);
   }
 
   // 关灯回调（mount 里注册：停脉动、清掉兜底超时）
@@ -295,7 +250,6 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
         beatTimer = setInterval(function () {
           var beat = window.__qqBeat || 0;
           if (!beat || Date.now() - beat > 12000) {
-            say("宿主没响应，灯已关掉", "warn");
             glow(false);
           }
         }, 2000);
@@ -319,8 +273,7 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
     }
   }
 
-  // 给宿主脚本桥用的两个入口（Rust 侧 page_say / page_glow 调它们）
-  window.__qqSay = say;
+  // 给宿主脚本桥用的入口（Rust 侧 page_glow 调它）
   window.__qqGlow = glow;
 
   function loadPos() {
@@ -446,20 +399,15 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
     // 标记又被置回 true，宿主 busy 里 continue 掉但标记留着，
     // 这一轮结束后立刻被读成「第二次请求」，灯和脉动又亮一遍。
     function requestFill() {
-      if (window.__qqGlowOn === true) {
-        say("正在答题，这一轮结束再点", "warn");
-        return;
-      }
+      if (window.__qqGlowOn === true) return;
       if (window.__qqFillReq === true) return;
       window.__qqFillReq = true;
       glow(true);
       busy(true);
-      say("收到，开始答题", "dim");
       // 宿主没接上（脚本桥被拆、窗口正在关）不能让它永远亮着
       setTimeout(function () {
         if (window.__qqFillReq === true) {
           glow(false);
-          say("宿主没响应，点一下再试", "warn");
         }
       }, 90000);
       // 收尾不靠定时器：灯由宿主在答完后关掉（page_glow(false)），
@@ -471,7 +419,6 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
       // 窗口尺寸交给宿主改，页面自己的响应式会跟着重排
       var wide = window.__qqSize !== "narrow";
       window.__qqSize = wide ? "narrow" : "wide";
-      say(wide ? "切到窄屏" : "切到宽屏", "dim");
     }
 
     // Alt+G：和点一下这颗小点等价。
@@ -527,13 +474,11 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
       // 修饰键留给排障：Shift = 导出 DOM，Alt = 通用探针
       if (e.shiftKey) {
         window.__qqDumpReq = true;
-        say("正在导出页面结构", "dim");
         paint(false);
         return;
       }
       if (e.altKey) {
         window.__qqProbeReq = true;
-        say("正在跑通用探针", "dim");
         paint(false);
         return;
       }
@@ -582,305 +527,6 @@ pub(crate) const INJECT_BOOT_JS: &str = r##"
   }
 })();
 "##;
-
-pub(crate) const BROWSER_BAR_JS: &str = r#"
-(function () {
-  if (window.__qqBarBoot) return;
-  window.__qqBarBoot = true;
-  // 启动脚本会注入到每个 iframe，地址栏只属于顶层文档
-  if (window.top !== window) return;
-
-  var POS_KEY = "__qqBarPos";
-  var COLLAPSE_KEY = "__qqBarCollapsed";
-
-  function loadPos() {
-    try {
-      var raw = localStorage.getItem(POS_KEY);
-      if (!raw) return null;
-      var p = JSON.parse(raw);
-      if (p && typeof p.x === "number" && typeof p.y === "number") return p;
-    } catch (e) {}
-    return null;
-  }
-  function savePos(p) {
-    try { localStorage.setItem(POS_KEY, JSON.stringify(p)); } catch (e) {}
-  }
-  function loadCollapsed() {
-    try { return localStorage.getItem(COLLAPSE_KEY) !== "0"; } catch (e) { return true; }
-  }
-  function saveCollapsed(v) {
-    try { localStorage.setItem(COLLAPSE_KEY, v ? "1" : "0"); } catch (e) {}
-  }
-
-  // 可视区盒子（布局视口坐标）：地址栏也要摆进用户看得见的那块。
-  // 安卓内置浏览器开着 useWideViewPort/loadWithOverviewMode，布局视口常常
-  // 比可视区大；照 innerWidth/innerHeight 摆在右下角，就会摆到可视区外面。
-  function viewBox() {
-    var W = window.innerWidth || 0;
-    var H = window.innerHeight || 0;
-    var box = { left: 0, top: 0, w: W, h: H };
-    var vv = window.visualViewport;
-    if (vv) {
-      var l = vv.offsetLeft || 0;
-      var t = vv.offsetTop || 0;
-      var w = vv.width || 0;
-      var h = vv.height || 0;
-      if (w > 0 && h > 0) {
-        var right = Math.min(W || l + w, l + w);
-        var bottom = Math.min(H || t + h, t + h);
-        box.left = Math.max(0, Math.min(l, right - 30));
-        box.top = Math.max(0, Math.min(t, bottom - 30));
-        box.w = Math.max(30, right - box.left);
-        box.h = Math.max(30, bottom - box.top);
-        return box;
-      }
-    }
-    var de = document.documentElement;
-    if (de && de.clientWidth > 0) {
-      box.w = Math.min(box.w || de.clientWidth, de.clientWidth);
-      box.h = Math.min(box.h || de.clientHeight, de.clientHeight);
-    }
-    return box;
-  }
-
-  // 与 Rust 侧 normalize_target 同一套规则：空 → 必应首页，带协议原样，
-  // 无空格且含点 → 补 https，其余当搜索词
-  function normalize(raw) {
-    var text = String(raw || "").trim();
-    if (!text) return "https://www.bing.com/";
-    if (/^https?:\/\//i.test(text)) return text;
-    if (!/\s/.test(text) && text.indexOf(".") >= 0) return "https://" + text;
-    return "https://www.bing.com/search?q=" + encodeURIComponent(text);
-  }
-
-  function makeBtn(text, title) {
-    var b = document.createElement("button");
-    b.type = "button";
-    b.textContent = text;
-    b.title = title;
-    b.style.cssText = "height:24px;min-width:24px;padding:0 6px;border:1px solid rgba(61,220,151,.28);border-radius:6px;background:#12201a;color:#8ff0c2;font-size:12px;line-height:1;cursor:pointer;flex:none";
-    return b;
-  }
-
-  function makeGrip() {
-    var g = document.createElement("div");
-    g.title = "按住拖动";
-    g.textContent = "⋮⋮";
-    g.style.cssText = "width:14px;height:24px;display:flex;align-items:center;justify-content:center;color:#4c7a63;font-size:10px;line-height:1;cursor:grab;user-select:none;touch-action:none;flex:none";
-    return g;
-  }
-
-  function mount() {
-    if (!document.body) {
-      requestAnimationFrame(mount);
-      return;
-    }
-    if (document.getElementById("__qqDock")) return;
-
-    var dock = document.createElement("div");
-    dock.id = "__qqDock";
-    dock.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;display:flex;align-items:center;font:12px/1.4 system-ui,-apple-system,sans-serif;color:#d8ffe9";
-
-    // ---- 收起态：一颗小胶囊，返回 / 刷新 / 展开 / 关闭 ----
-    var pill = document.createElement("div");
-    pill.id = "__qqPill";
-    pill.style.cssText = "display:flex;align-items:center;gap:2px;padding:3px 4px 3px 2px;box-sizing:border-box;border:1px solid rgba(61,220,151,.3);border-radius:999px;background:rgba(8,14,11,.94);box-shadow:0 6px 18px -8px rgba(0,0,0,.9)";
-
-    var pillGrip = makeGrip();
-    var pillBack = makeBtn("←", "后退");
-    var pillReload = makeBtn("⟳", "刷新");
-    var pillExpand = makeBtn("☰", "展开地址栏");
-    var pillClose = makeBtn("×", "关闭网页");
-    pill.appendChild(pillGrip);
-    pill.appendChild(pillBack);
-    pill.appendChild(pillReload);
-    pill.appendChild(pillExpand);
-    pill.appendChild(pillClose);
-
-    // ---- 展开态：浮动面板，不占满整行，可拖到任意位置 ----
-    var panel = document.createElement("div");
-    panel.id = "__qqPanel";
-    panel.style.cssText = "display:none;align-items:center;gap:4px;padding:4px;box-sizing:border-box;border:1px solid rgba(61,220,151,.3);border-radius:10px;background:rgba(8,14,11,.96);box-shadow:0 10px 26px -12px rgba(0,0,0,.95)";
-
-    var panelGrip = makeGrip();
-    var pBack = makeBtn("←", "后退");
-    var pForward = makeBtn("→", "前进");
-    var pReload = makeBtn("⟳", "刷新");
-
-    var input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "输入网址或搜索词，回车打开";
-    input.style.cssText = "width:min(44vw,300px);min-width:110px;height:26px;padding:0 8px;box-sizing:border-box;border:1px solid rgba(61,220,151,.25);border-radius:6px;background:#0e1512;color:#d8ffe9;font-size:12px;outline:none";
-    if (location.href !== "about:blank") input.value = location.href;
-
-    var pCollapse = makeBtn("⌃", "收起地址栏");
-    var pClose = makeBtn("×", "关闭网页");
-
-    panel.appendChild(panelGrip);
-    panel.appendChild(pBack);
-    panel.appendChild(pForward);
-    panel.appendChild(pReload);
-    panel.appendChild(input);
-    panel.appendChild(pCollapse);
-    panel.appendChild(pClose);
-
-    dock.appendChild(pill);
-    dock.appendChild(panel);
-    document.body.appendChild(dock);
-
-    // ---- 动作 ----
-    // 本地动作直接执行：不经过宿主轮询，点完立即生效
-    function act(name) {
-      if (name === "back") { history.back(); return; }
-      if (name === "forward") { history.forward(); return; }
-      if (name === "reload") { location.reload(); return; }
-      if (name === "close") {
-        // window.close 只对脚本打开的窗口有效，真正关窗交给宿主
-        window.__qqCmd = "close";
-        try { window.close(); } catch (e) {}
-      }
-    }
-
-    function go(value) {
-      var url = normalize(value);
-      input.blur();
-      // 直接由页面导航：回车即开始加载，不再等宿主每 800ms 取一次命令
-      location.href = url;
-    }
-
-    pillBack.onclick = function () { act("back"); };
-    pillReload.onclick = function () { act("reload"); };
-    pillClose.onclick = function () { act("close"); };
-    pillExpand.onclick = function () { show(false); input.focus(); };
-
-    pBack.onclick = function () { act("back"); };
-    pForward.onclick = function () { act("forward"); };
-    pReload.onclick = function () { act("reload"); };
-    pClose.onclick = function () { act("close"); };
-    pCollapse.onclick = function () { show(true); };
-
-    input.addEventListener("focus", function () { input.select(); });
-    // 捕获阶段拦回车：页面的全局快捷键（搜索框、提交表单）不能抢走地址栏输入
-    input.addEventListener("keydown", function (e) {
-      if (e.key !== "Enter") return;
-      var value = input.value.trim();
-      if (!value) return;
-      e.preventDefault();
-      e.stopPropagation();
-      go(value);
-    }, true);
-
-    // ---- 位置与形态 ----
-    var pos = loadPos();
-
-    function active() {
-      return pill.style.display === "none" ? panel : pill;
-    }
-
-    function place() {
-      var el = active();
-      var w = el.offsetWidth || 140;
-      var h = el.offsetHeight || 30;
-      var b = viewBox();
-      // pos 只存「用户拖到的位置」。两种形态宽度差很多，展开时临时夹进可视区，
-      // 但不要写回 pos——否则每展开一次，胶囊的位置就被推着漂移一格
-      var base = pos || {
-        x: b.left + b.w - w - 12,
-        y: b.top + b.h - h - 16
-      };
-      var x = Math.min(Math.max(b.left, base.x), Math.max(b.left, b.left + b.w - w));
-      var y = Math.min(Math.max(b.top, base.y), Math.max(b.top, b.top + b.h - h));
-      dock.style.left = x + "px";
-      dock.style.top = y + "px";
-    }
-
-    function show(collapsed) {
-      pill.style.display = collapsed ? "flex" : "none";
-      panel.style.display = collapsed ? "none" : "flex";
-      saveCollapsed(collapsed);
-      // 两种形态宽高差很多，换完要重新夹一次，否则展开后可能有一半在屏幕外
-      requestAnimationFrame(place);
-    }
-
-    function bindDrag(handle) {
-      var drag = null;
-      handle.addEventListener("pointerdown", function (e) {
-        if (e.button !== 0) return;
-        var rect = dock.getBoundingClientRect();
-        drag = {
-          dx: e.clientX - rect.left,
-          dy: e.clientY - rect.top,
-          sx: e.clientX,
-          sy: e.clientY,
-          moved: false
-        };
-        try { handle.setPointerCapture(e.pointerId); } catch (err) {}
-        e.preventDefault();
-        handle.style.cursor = "grabbing";
-      });
-      handle.addEventListener("pointermove", function (e) {
-        if (!drag) return;
-        var dx = e.clientX - drag.sx;
-        var dy = e.clientY - drag.sy;
-        if (!drag.moved) {
-          if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-          drag.moved = true;
-        }
-        var el = active();
-        var w = el.offsetWidth;
-        var h = el.offsetHeight;
-        var b = viewBox();
-        var x = e.clientX - drag.dx;
-        var y = e.clientY - drag.dy;
-        x = Math.min(Math.max(b.left, x), Math.max(b.left, b.left + b.w - w));
-        y = Math.min(Math.max(b.top, y), Math.max(b.top, b.top + b.h - h));
-        dock.style.left = x + "px";
-        dock.style.top = y + "px";
-        pos = { x: x, y: y };
-      });
-      handle.addEventListener("pointerup", function (e) {
-        if (!drag) return;
-        var moved = drag.moved;
-        drag = null;
-        handle.style.cursor = "grab";
-        try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
-        if (moved) savePos(pos);
-      });
-      handle.addEventListener("pointercancel", function () {
-        drag = null;
-        handle.style.cursor = "grab";
-      });
-    }
-
-    bindDrag(pillGrip);
-    bindDrag(panelGrip);
-
-    window.addEventListener("resize", function () { place(); });
-    // 安卓：旋屏、捏合缩放、软键盘都会改可视区，地址栏要跟着重新夹一次
-    window.addEventListener("orientationchange", function () { setTimeout(place, 220); });
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener("resize", function () { place(); });
-      window.visualViewport.addEventListener("scroll", function () { place(); });
-    }
-
-    // 页面自己跳转后地址栏要跟上；输入框有焦点时不打断用户
-    setInterval(function () {
-      if (!document.getElementById("__qqDock")) {
-        if (document.body) document.body.appendChild(dock);
-        return;
-      }
-      if (document.activeElement === input) return;
-      if (location.href === "about:blank") return;
-      if (input.value !== location.href) input.value = location.href;
-    }, 1000);
-
-    show(loadCollapsed());
-  }
-
-  // 不等 DOMContentLoaded：body 一出现就挂，页面开始渲染就能看到胶囊
-  mount();
-})();
-"#;
 
 /// 内置浏览器的 geolocation 覆盖脚本。
 ///

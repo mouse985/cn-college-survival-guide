@@ -7,6 +7,7 @@
 pub mod answer;
 pub mod homework;
 pub mod quiz;
+pub mod rencaiya;
 pub mod survey;
 pub mod work;
 pub mod work_backend;
@@ -55,6 +56,9 @@ pub fn ir_from_work_question(question: &WorkQuestion, entry: &str) -> QuestionIR
         },
         confidence: 1.0,
         batchable: question.images.is_empty() && question.attachments.is_empty(),
-        meta: QuestionMeta::default(),
+        meta: QuestionMeta {
+            course: question.course.clone(),
+            ..QuestionMeta::default()
+        },
     }
 }

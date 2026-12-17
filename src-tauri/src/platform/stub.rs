@@ -15,19 +15,45 @@ impl PlatformWeb {
         Err(AppError::Platform("内置浏览器仅安卓/Windows 端可用".into()))
     }
 
-    pub(super) fn browser_authed(&self, _url: &str, _cookies: &str, _account: &str) -> Result<()> {
+    pub(super) fn browser_authed(
+        &self,
+        _url: &str,
+        _cookies: &str,
+        _account: &str,
+        _platform: crate::models::Platform,
+    ) -> Result<String> {
         Err(AppError::Platform("内置浏览器仅安卓/Windows 端可用".into()))
     }
 
-    pub(super) fn login(&self, _url: &str) -> Result<String> {
+    pub(super) fn login(
+        &self,
+        _url: &str,
+    ) -> Result<(String, std::collections::BTreeMap<String, String>)> {
         Err(AppError::Platform("网页登录仅安卓/Windows 端可用".into()))
     }
 
-    pub(super) fn captcha(&self, _url: &str, _cookies: &str) -> Result<String> {
+    pub(super) fn adopt_login_profile(&self, _uid: &str) -> Result<()> {
+        Err(AppError::Platform("登录身份归档仅 Windows 端可用".into()))
+    }
+
+    pub(super) fn captcha(
+        &self,
+        _url: &str,
+        _cookies: &str,
+        _platform: crate::models::Platform,
+        _account: &str,
+    ) -> Result<String> {
         Err(AppError::Platform("验证码验证仅安卓/Windows 端可用".into()))
     }
 
-    pub(super) fn cert(&self, _url: &str, _cookies: &str, _token: &str, _account: &str) -> Result<()> {
+    pub(super) fn cert(
+        &self,
+        _url: &str,
+        _cookies: &str,
+        _token: &str,
+        _account: &str,
+        _platform: crate::models::Platform,
+    ) -> Result<()> {
         Err(AppError::Platform("认证答题页仅安卓/Windows 端可用".into()))
     }
 }

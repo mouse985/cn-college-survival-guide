@@ -6,23 +6,36 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
+import { getItem, setItem } from "../qqstore";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AnswerQueueSnapshot,
   OverlayActivity,
+  QuizQueueSnapshot,
   RenCaiYaHomeworkQueueSnapshot,
+  RenCaiYaStudyQueueSnapshot,
   StudyQueueSnapshot,
+  SurveyQueueSnapshot,
+  WebAnswerTask,
   WorkQueueSnapshot,
 } from "../types";
 import {
   getOverlayActivity,
+  getWebAnswerTask,
   listAnswerQueues,
+  listQuizQueues,
   listRenCaiYaHomeworkQueues,
+  listRenCaiYaStudyQueues,
   listStudyQueues,
+  listSurveyQueues,
   listWorkQueues,
   stopAnswerQueue,
+  stopQuizQueue,
   stopRenCaiYaHomeworkQueue,
+  stopRenCaiYaStudyQueue,
   stopStudyQueue,
+  stopSurveyQueue,
+  stopWebAnswer,
   stopWorkQueue,
   watchOverlayClose,
   watchTasksRunning,
@@ -39,6 +52,10 @@ function formatSec(total: number): string {
 }
 
 /** 三档窗口尺寸（逻辑像素），与 styles.css 的 .watch-float / .watch-mini / .watch-edge 同源 */
+// 工具调用签的形状：`run_command 4.2s`（后端 ToolCall 事件的固定文案）。
+// 这类签名属于对话流里的工具卡，不进顶部动作签——顶部只留安全/判断类事件。
+const TOOL_SIG = /^[\w.-]+ \d+(?:\.\d+)?s\b/;
+
 const CARD_W = 300;
 const CARD_H = 420;
 const MINI_SIZE = 56;
@@ -68,7 +85,7 @@ interface Spot {
 
 function loadSpot(): Spot | null {
   try {
-    const raw = window.localStorage.getItem(POS_KEY);
+    const raw = getItem(POS_KEY);
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (
@@ -87,7 +104,7 @@ function loadSpot(): Spot | null {
 
 function saveSpot(spot: Spot) {
   try {
-    window.localStorage.setItem(POS_KEY, JSON.stringify(spot));
+    setItem(POS_KEY, JSON.stringify(spot));
   } catch {
     // 存储被禁用：下次回默认位置，不影响主流程
   }
@@ -98,7 +115,7 @@ type Mode = "card" | "mini" | "edge";
 
 function loadMode(): Mode {
   try {
-    const raw = window.localStorage.getItem(MODE_KEY);
+    const raw = getItem(MODE_KEY);
     if (raw === "mini" || raw === "edge") return raw;
   } catch {
     // 存储被禁用：回卡片
@@ -108,8 +125,8 @@ function loadMode(): Mode {
 
 function saveMode(mode: Mode, side: -1 | 1) {
   try {
-    window.localStorage.setItem(MODE_KEY, mode);
-    if (mode === "edge") window.localStorage.setItem(EDGE_KEY, String(side));
+    setItem(MODE_KEY, mode);
+    if (mode === "edge") setItem(EDGE_KEY, String(side));
   } catch {
     // 存储被禁用：下次回卡片
   }
@@ -117,7 +134,7 @@ function saveMode(mode: Mode, side: -1 | 1) {
 
 function loadEdgeSide(): -1 | 1 {
   try {
-    return window.localStorage.getItem(EDGE_KEY) === "1" ? 1 : -1;
+    return getItem(EDGE_KEY) === "1" ? 1 : -1;
   } catch {
     return -1;
   }
@@ -211,10 +228,16 @@ export default function WatchOverlayWindow() {
   const [works, setWorks] = useState<WorkQueueSnapshot[]>([]);
   // 博思（人才呀）作业队列：客观题逐题作答，主观作业生成文件后上传
   const [homeworks, setHomeworks] = useState<RenCaiYaHomeworkQueueSnapshot[]>([]);
+  // 人才呀刷课队列：此前悬浮窗上没有这张卡，人才呀刷课跑起来时窗口只会停在「正在同步任务状态…」
+  const [rcStudies, setRcStudies] = useState<RenCaiYaStudyQueueSnapshot[]>([]);
+  const [surveys, setSurveys] = useState<SurveyQueueSnapshot[]>([]);
+  const [quizzes, setQuizzes] = useState<QuizQueueSnapshot[]>([]);
+  // 网页答题（内置浏览器页内 AI 作答）：非队列，单独一路在跑标记
+  const [webTask, setWebTask] = useState<WebAnswerTask | null>(null);
+  const [webStopping, setWebStopping] = useState(false);
   const [activity, setActivity] = useState<OverlayActivity>({
     lines: [],
     blocks: [],
-    round: 0,
   });
   /** 悬浮窗形态：卡片 / 胶囊 / 贴边细条；同一个窗口，只是 resize + 移动 */
   const [mode, setMode] = useState<Mode>("card");
@@ -526,19 +549,32 @@ export default function WatchOverlayWindow() {
   useEffect(() => {
     let alive = true;
     const tick = async () => {
-      // 四类队列并行拉：都只是内存快照，互不依赖
-      const [study, answer, work, homework] = await Promise.allSettled([
-        listStudyQueues(),
-        listAnswerQueues(),
-        listWorkQueues(),
-        listRenCaiYaHomeworkQueues(),
-      ]);
+      // 各类任务并行拉：都只是内存快照，互不依赖
+      const [study, answer, work, homework, rcStudy, survey, quiz, web] =
+        await Promise.allSettled([
+          listStudyQueues(),
+          listAnswerQueues(),
+          listWorkQueues(),
+          listRenCaiYaHomeworkQueues(),
+          listRenCaiYaStudyQueues(),
+          listSurveyQueues(),
+          listQuizQueues(),
+          getWebAnswerTask(),
+        ]);
       if (!alive) return;
-      if (study.status === "fulfilled") setQueues(study.value);
       // 悬浮窗是辅助展示，某一类轮询失败不打扰用户，下一轮会重试
+      if (study.status === "fulfilled") setQueues(study.value);
       if (answer.status === "fulfilled") setAnswers(answer.value);
       if (work.status === "fulfilled") setWorks(work.value);
       if (homework.status === "fulfilled") setHomeworks(homework.value);
+      if (rcStudy.status === "fulfilled") setRcStudies(rcStudy.value);
+      if (survey.status === "fulfilled") setSurveys(survey.value);
+      if (quiz.status === "fulfilled") setQuizzes(quiz.value);
+      if (web.status === "fulfilled") {
+        setWebTask(web.value);
+        // 任务收尾后复位「停止中」：卡片随 webTask 变 null 一起消失
+        if (web.value === null) setWebStopping(false);
+      }
     };
     const timer = window.setInterval(() => void tick(), 1000);
     void tick();
@@ -643,6 +679,46 @@ export default function WatchOverlayWindow() {
     }
   };
 
+  /** 停止人才呀刷课：worker 在当前章节收尾，已上报的进度保留（1s 轮询带回新快照） */
+  const stopRcStudy = async (q: RenCaiYaStudyQueueSnapshot) => {
+    setBusy(true);
+    try {
+      await stopRenCaiYaStudyQueue(q.uid, q.course_id);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 停止问卷作答：worker 在题目之间收尾，本轮不提交 */
+  const stopSurvey = async (q: SurveyQueueSnapshot) => {
+    setBusy(true);
+    try {
+      await stopSurveyQueue(q.uid, q.url);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 停止随堂练习：worker 在题目之间收尾，本轮不提交 */
+  const stopQuiz = async (q: QuizQueueSnapshot) => {
+    setBusy(true);
+    try {
+      await stopQuizQueue(q.uid, q.courseId, q.classId, q.activeId);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 停止网页答题：落取消标志，正在写回的题完整走完后退出 */
+  const stopWeb = async () => {
+    setWebStopping(true);
+    try {
+      await stopWebAnswer();
+    } catch {
+      setWebStopping(false);
+    }
+  };
+
   // 只展示「正在跑」或「跑了一半停下」的队列
   const active = queues.filter(
     (q) => q.running || (!q.finished && q.items.some((i) => i.status !== "done")),
@@ -662,17 +738,32 @@ export default function WatchOverlayWindow() {
   const activeHomeworks = homeworks.filter(
     (q) => q.running || (!q.finished && q.status !== "done"),
   );
+  // 人才呀刷课：在跑才挂卡（一次性任务，没有「跑了一半停下」的展示需求）
+  const activeRcStudies = rcStudies.filter((q) => q.running || q.status === "running");
+  // 问卷 / 随堂练习：在跑或已启动未收尾（用户主动停止的不再挂卡；
+  // 随堂练习快照没有 stopped 字段，用「未提交」兜「已停未完」的展示）
+  const activeSurveys = surveys.filter(
+    (q) => q.running || (!q.finished && !q.stopped),
+  );
+  const activeQuizzes = quizzes.filter(
+    (q) => q.running || (!q.finished && !q.submitted),
+  );
 
   const liveCount =
     active.filter((q) => q.running).length +
     activeAnswers.filter((q) => q.running).length +
     activeWorks.filter((q) => q.running).length +
-    activeHomeworks.filter((q) => q.running).length;
+    activeHomeworks.filter((q) => q.running).length +
+    activeRcStudies.filter((q) => q.running).length +
+    activeSurveys.filter((q) => q.running).length +
+    activeQuizzes.filter((q) => q.running).length +
+    (webTask !== null ? 1 : 0);
   const nowSec = Math.floor(Date.now() / 1000);
 
   // 设计稿是一张卡对应一个任务：卡片解剖（顶部条/进度线/动作签/对话流/脚部按钮）
   // 完全按稿落地。多任务同时跑时，头部出现「i/N」切换签循环查看；
-  // 排序即优先级：刷课 > 章节答题 > 作业答题 > 博思作业。
+  // 排序即优先级：刷课（学习通/人才呀） > 章节答题 > 作业答题 > 问卷 > 随堂练习
+  // > 博思作业 > 网页答题。
   const cards: CardVM[] = [];
   for (const q of active) {
     const current = q.current_index === null ? null : (q.items[q.current_index] ?? null);
@@ -744,6 +835,66 @@ export default function WatchOverlayWindow() {
       stop: () => stopStudy(q),
     });
   }
+  for (const q of activeRcStudies) {
+    // 人才呀刷课复用学习通的「大字播报」卡：心跳 30 秒一条，
+    // 以最近一次被接受的秒数为基准按倍速外推，窗口才不会看起来卡住
+    const current = q.items.find((i) => i.status === "running") ?? null;
+    const fresh =
+      current !== null &&
+      current.last_beat_at > 0 &&
+      nowSec - current.last_beat_at <= 2 * 30 + 10;
+    const shown =
+      current === null
+        ? 0
+        : q.running && fresh
+          ? Math.min(
+              current.duration_secs,
+              current.learned_secs +
+                Math.floor(Math.max(0, nowSec - current.last_beat_at) * q.speed),
+            )
+          : current.learned_secs;
+    const currentPct =
+      current !== null && current.duration_secs > 0
+        ? Math.min(100, Math.round((shown / current.duration_secs) * 100))
+        : 0;
+    let lead = "";
+    let sub = "";
+    let leadWarn = false;
+    if (!q.running) {
+      lead = q.status === "done" ? "已完成" : (q.error ?? "已停止");
+      leadWarn = q.status === "failed";
+      sub = current === null ? "" : `本段 ${formatSec(shown)} / ${formatSec(current.duration_secs)}`;
+    } else if (current === null || current.duration_secs <= 0) {
+      lead = "等待章节";
+      sub = "正在获取下一节";
+    } else {
+      lead = "正在播放";
+      sub = `本段 ${formatSec(shown)} / ${formatSec(current.duration_secs)}`;
+    }
+    const history =
+      (q.total > 0 ? `已完成 ${q.done} / ${q.total} 节` : "正在获取章节清单") +
+      (current !== null && current.duration_secs > 0
+        ? ` · 剩余 ${formatSec(Math.max(0, current.duration_secs - shown))}`
+        : "");
+    cards.push({
+      key: `r-${q.uid}-${q.course_id}`,
+      kind: "study",
+      title: "自动刷课",
+      name: q.course_name,
+      countNow: q.done,
+      countTotal: q.total,
+      pct: currentPct,
+      running: q.running,
+      error: q.error ?? null,
+      stopping: false,
+      lead,
+      leadWarn,
+      sub,
+      history,
+      mini: q.total > 0 ? `刷课中 · ${q.done}/${q.total}` : "刷课中",
+      stop: () => stopRcStudy(q),
+    });
+  }
   for (const q of activeAnswers) {
     const current = q.current_index === null ? null : (q.items[q.current_index] ?? null);
     const answered = q.items.reduce((sum, item) => sum + item.answered, 0);
@@ -793,6 +944,68 @@ export default function WatchOverlayWindow() {
       stop: () => stopWork(q),
     });
   }
+  for (const q of activeSurveys) {
+    const submitted = q.submitted || q.already;
+    cards.push({
+      key: `v-${q.uid}-${q.url}`,
+      kind: "answer",
+      title: "问卷作答",
+      name: q.courseName,
+      countNow: q.answered,
+      countTotal: q.total,
+      pct: q.total > 0 ? Math.round((q.answered / q.total) * 100) : 0,
+      running: q.running,
+      error: q.error ?? null,
+      stopping: false,
+      lead: "",
+      leadWarn: false,
+      sub: q.total > 0 ? `已答 ${q.answered} / ${q.total} 题` : "正在取题…",
+      history: submitted ? "已提交" : "待提交",
+      mini: `问卷 · ${q.answered}/${q.total}`,
+      stop: () => stopSurvey(q),
+    });
+  }
+  for (const q of activeQuizzes) {
+    cards.push({
+      key: `q-${q.uid}-${q.courseId}-${q.classId}-${q.activeId}`,
+      kind: "answer",
+      title: "随堂练习",
+      name: q.courseName,
+      countNow: q.answered,
+      countTotal: q.total,
+      pct: q.total > 0 ? Math.round((q.answered / q.total) * 100) : 0,
+      running: q.running,
+      error: q.error ?? null,
+      stopping: false,
+      lead: "",
+      leadWarn: false,
+      sub: q.total > 0 ? `已答 ${q.answered} / ${q.total} 题` : "正在取题…",
+      history: q.submitted || q.already ? "已提交" : "待提交",
+      mini: `练习 · ${q.answered}/${q.total}`,
+      stop: () => stopQuiz(q),
+    });
+  }
+  if (webTask !== null) {
+    // 网页答题不是队列：没有题数可数，主视觉就是对话流（模型逐题作答的输出）
+    cards.push({
+      key: "web-answer",
+      kind: "answer",
+      title: "网页答题",
+      name: webTask.title,
+      countNow: 0,
+      countTotal: 0,
+      pct: 0,
+      running: true,
+      error: null,
+      stopping: webStopping,
+      lead: "",
+      leadWarn: false,
+      sub: "按页面题目逐题作答，过程见下方对话流",
+      history: "",
+      mini: "网页答题中",
+      stop: () => void stopWeb(),
+    });
+  }
   for (const q of activeHomeworks) {
     // 主观作业没有题目数，进度就是 worker 写下的阶段文案
     const stage = q.running
@@ -833,7 +1046,12 @@ export default function WatchOverlayWindow() {
   // 对话流只属于答题类；刷课卡不展示智能体正文。
   // 答题类一律渲染这一区块：它是卡片里唯一的 flex:1 元素，
   // 内容没到时也必须占位，否则底部按钮会上移、下半张卡空着（实测过的布局塌陷）。
-  const agentActs = activity.lines.filter((line) => line.stream !== true).slice(-3);
+  // 工具调用签按发生顺序嵌进对话流：顶部动作签只留安全/判断类离散事件
+  const toolActs = activity.lines.filter((line) => TOOL_SIG.test(line.text));
+  const agentActs = activity.lines
+    .filter((line) => line.stream !== true && !TOOL_SIG.test(line.text))
+    .slice(-3);
+  let toolPillCursor = 0;
   const showAgent = view !== undefined && view.kind !== "study";
 
   // 强链接收口：任务全部结束。完成态盖过卡片，几秒后窗口自毁。
@@ -943,7 +1161,10 @@ export default function WatchOverlayWindow() {
           {agentActs.length > 0 && (
             <div className="watch-agent-acts">
               {agentActs.map((line, index) => (
-                <span className="watch-agent-act" key={`${line.at}-${index}`}>
+                <span
+                  className={`watch-agent-act${line.kind === "ctrl" ? " is-ctrl" : ""}`}
+                  key={`${line.at}-${index}`}
+                >
                   {line.text}
                 </span>
               ))}
@@ -955,7 +1176,7 @@ export default function WatchOverlayWindow() {
               做题智能体
             </span>
             <span className="watch-agent-meta">
-              {activity.round > 0 ? `第 ${activity.round} 轮 · 流式输出` : "流式输出"}
+              流式输出
             </span>
           </div>
           {/* 对话流：正文段落、思考、工具签按时间往下长，历史全部保留可向上翻阅。
@@ -964,33 +1185,21 @@ export default function WatchOverlayWindow() {
           <div className={`watch-stream-wrap${canUp ? " can-up" : ""}`}>
             <div className="watch-transcript" ref={streamRef} onScroll={onStreamScroll}>
               {activity.blocks.map((block, index) => {
-                  // 轮次分隔：一条细线，标出这是模型的第几轮
-                  if (block.kind === "round") {
-                    return (
-                      <div className="watch-round" key={index}>
-                        <span>{block.text}</span>
-                        {block.meta && <em>{block.meta}</em>}
-                      </div>
-                    );
-                  }
-                  if (block.kind === "tool") {
-                    return (
-                      <span
-                        className={`watch-tool-line${block.ok === false ? " is-fail" : ""}`}
-                        key={index}
-                      >
-                        <i aria-hidden="true" />
-                        <b>{block.text}</b>
-                        {block.meta && <em>{block.meta}</em>}
-                      </span>
-                    );
-                  }
                   // 工具参数：模型「决定做什么」的原文，等宽块
                   if (block.kind === "args") {
+                    // 一次工具调用在对话流里的落点：胶囊抬头（工具名 + 耗时）+ 参数原文。
+                    // 耗时按顺序从顶部搬来的签名里取；名字对不上就只显示工具名，
+                    // 绝不把上一个工具的耗时贴到下一个工具上。
+                    const act = toolActs[toolPillCursor];
+                    if (act) toolPillCursor += 1;
+                    const name = block.meta ?? "";
+                    const pill = act && name && act.text.startsWith(`${name} `) ? act.text : name;
                     return (
-                      <div className="watch-args" key={index}>
-                        <span className="watch-args-head">{block.meta}</span>
-                        <pre>{block.text}</pre>
+                      <div className="watch-tool" key={index}>
+                        <span className="watch-agent-act">{pill}</span>
+                        <div className="watch-args">
+                          <pre>{block.text}</pre>
+                        </div>
                       </div>
                     );
                   }
@@ -1010,7 +1219,7 @@ export default function WatchOverlayWindow() {
                       </p>
                     );
                   }
-                  // 思考：灰底斜体，和正文分开
+                  // 思考：灰底斜体，和正文分开；主控来源的段带「控」印
                   if (block.kind === "think") {
                     const isLast = index === activity.blocks.length - 1;
                     const shownText = isLast ? block.text.slice(0, typedCount) : block.text;
@@ -1018,7 +1227,12 @@ export default function WatchOverlayWindow() {
                       ? shownText.length < block.text.length
                       : block.stream === true;
                     return (
-                      <p className="watch-blk is-think" key={index}>
+                      <p className={`watch-blk is-think${block.src === "ctrl" ? " is-ctrl" : ""}`} key={index}>
+                        {block.src === "ctrl" && (
+                          <span className="watch-ctrl-mark" aria-hidden="true">
+                            控
+                          </span>
+                        )}
                         {shownText}
                         {growing && (
                           <span className="watch-caret is-think" aria-hidden="true" />
@@ -1032,7 +1246,12 @@ export default function WatchOverlayWindow() {
                     ? shownText.length < block.text.length
                     : block.stream === true;
                   return (
-                    <p className="watch-blk" key={index}>
+                    <p className={`watch-blk${block.src === "ctrl" ? " is-ctrl" : ""}`} key={index}>
+                      {block.src === "ctrl" && (
+                        <span className="watch-ctrl-mark" aria-hidden="true">
+                          控
+                        </span>
+                      )}
                       {shownText}
                       {growing && <span className="watch-caret" aria-hidden="true" />}
                     </p>

@@ -6,6 +6,7 @@ import {
   stopSurveyQueue,
   surveyStatus,
 } from "../api";
+import { confirmDialog } from "../dialog";
 import { pushBackHandler } from "../backNav";
 
 interface Props {
@@ -138,7 +139,12 @@ export default function SurveyPage({ uid, courseName, surveys, onBack }: Props) 
 
   const answer = async (s: Activity) => {
     if (polling) return;
-    if (!confirm(`确定作答「${title(s)}」？提交后不可撤销。`)) return;
+    const ok = await confirmDialog({
+      title: "AI 作答提交",
+      message: `确定作答「${title(s)}」？提交后不可撤销。`,
+      confirmText: "继续",
+    });
+    if (!ok) return;
     setActiveUrl(s.url);
     setMsg(null);
     setFailures((prev) => {

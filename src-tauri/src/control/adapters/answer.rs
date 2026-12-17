@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::agent::{AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem, Judge};
+use crate::agent::{AgentAnswer, AnswerAgent, Ask, BatchAnswer, BatchItem};
 use crate::answer_queue::{
-    recheck, recheck_reason, summarize_response, wait_submit_note, write_ambiguous_log, Rhythm,
-    FAST_QUESTION_GAP_SECS, STOP_SLICE_MS,
+    summarize_response, wait_submit_note, write_ambiguous_log, Rhythm, FAST_QUESTION_GAP_SECS,
+    STOP_SLICE_MS,
 };
 use crate::api::client::ChaoxingClient;
 use crate::api::work;
@@ -117,6 +117,33 @@ impl<'a, 'c> AnswerBackend<'a, 'c> {
             .push((source.index, reason.to_string(), raw.to_string()));
     }
 
+    /// 复核一次：带着初答候选去查一轮资料，让模型自己决定改判还是维持
+    ///
+    /// 返回 `Some((复核后的答案原文, 本次用的候选))`；`None` = 这一次没复核。
+    /// 复核请求失败也返回 `None`：复核是锦上添花，升级成整题失败是倒退。
+    async fn recheck(
+        &self,
+        content: Value,
+        question: &WorkQuestion,
+        raw: &str,
+        task_dir: &Path,
+    ) -> Option<(String, String)> {
+        let hint = work::candidate_hint(question, raw)?;
+        if !work::should_recheck(&question.kind, Some(&hint), false) {
+            return None;
+        }
+        let second = self
+            .ctx
+            .agent
+            .answer(
+                crate::agent::Ask::objective_checked(content, hint.clone()),
+                task_dir,
+            )
+            .await
+            .ok()?;
+        Some((crate::agent::sanitize_model_text(&second.text), hint))
+    }
+
     /// 归一化答案；歧义时复核一次，仍判不出来就留痕并报错
     async fn settle(
         &self,
@@ -142,7 +169,7 @@ impl<'a, 'c> AnswerBackend<'a, 'c> {
                 // 有题面才谈得上复核：复核要拿同一份内容再问一次模型。
                 if let Some(content) = content {
                     if let Some((text, hint)) =
-                        recheck(self.ctx.agent, content, source, &raw, task_dir).await
+                        self.recheck(content, source, &raw, task_dir).await
                     {
                         match work::normalize_answer(source, &text) {
                             Ok(work::Normalized::Certain(final_text)) => {
@@ -163,7 +190,7 @@ impl<'a, 'c> AnswerBackend<'a, 'c> {
                                 reason: again,
                                 raw: raw_again,
                             }) => {
-                                let detail = recheck_reason(&again);
+                                let detail = work::recheck_reason(&again);
                                 diag::log(
                                     "answer",
                                     &format!(
@@ -177,7 +204,7 @@ impl<'a, 'c> AnswerBackend<'a, 'c> {
                                 )));
                             }
                             Err(e) => {
-                                let detail = recheck_reason(&e.to_string());
+                                let detail = work::recheck_reason(&e.to_string());
                                 self.record_ambiguous(source, &detail, &text);
                                 return Err(AppError::Api(format!(
                                     "解析有歧义，未写回（{detail}）"
@@ -197,10 +224,6 @@ impl<'a, 'c> AnswerBackend<'a, 'c> {
 }
 
 impl SolveBackend for AnswerBackend<'_, '_> {
-    async fn judge(&self, content: &Value) -> Result<Judge> {
-        self.ctx.agent.judge(content).await
-    }
-
     async fn answer_batch(&self, items: &[BatchItem]) -> Result<Vec<BatchAnswer>> {
         self.ctx.agent.answer_batch(items).await
     }
@@ -229,12 +252,13 @@ impl SolveBackend for AnswerBackend<'_, '_> {
         task_dir: &Path,
         sink: &dyn crate::agent_next::progress::ProgressSink,
         cancel: Option<&AtomicBool>,
+        supervisor: Option<&crate::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<AgentAnswer> {
         let source = self.source(question)?;
         let answer = self
             .ctx
             .agent
-            .answer_instrumented(ask, task_dir, sink, cancel)
+            .answer_instrumented(ask, task_dir, sink, cancel, supervisor)
             .await?;
         // 主观题也要过同一套清洗：简答原样保留，编程题去 Markdown 围栏
         self.settle(source, answer, None, task_dir).await

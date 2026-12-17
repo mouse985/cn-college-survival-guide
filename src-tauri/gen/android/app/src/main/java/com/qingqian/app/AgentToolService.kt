@@ -17,8 +17,7 @@ import java.io.File
  * - 其它（docx）：交给 Rust 的 [AgentBridge.nativeRunTool]。
  *
  * 写完回执、记一行日志就 `stopSelf`，不常驻、不重建（START_NOT_STICKY）。
- * `run_python` 也在这里：由 [PyRuntime] 在同进程内调用 Chaquopy 的 CPython，
- * 脚本 panic 或死循环只死这个进程，`:core` 的队列不受影响。
+ * 安卓不提供代码执行：没有解释器，需要跑代码的题在审题阶段已被跳过。
  */
 class AgentToolService : Service() {
 
@@ -49,8 +48,6 @@ class AgentToolService : Service() {
         }
         // 每次拉起都是新进程，diag 与 .so 都要在这里初始化
         AgentBridge.init(this)
-        // 只存 context，不初始化 Python：docx / 渲染不应该背 CPython 的启动开销
-        PyRuntime.attach(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

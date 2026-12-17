@@ -1,4 +1,4 @@
-use crate::ai_store::{AiConfig, ThinkingLevel};
+use crate::ai_store::{ResolvedModel, ThinkingLevel};
 use crate::api::client::ChaoxingClient;
 use crate::api::work::question_prompt;
 use crate::error::{AppError, Result, TransientKind};
@@ -70,19 +70,13 @@ const TIMEOUT_THINK_SECS: u64 = 240;
 /// 而且结论会落盘，用户再也开不回来。
 const THINKING_FIELD_HINTS: [&str; 3] = ["thinking", "reasoning_effort", "reasoning"];
 
-/// 单次请求的上下文上限：256KB
-///
-/// 工具循环里每轮都会把工具回执（stdout、图表路径、docx 元信息）追加进
-/// messages，一份数据分析题的中间输出很容易堆到几 MB。超限的请求既贵又慢，
-/// 还容易被网关直接拒掉，所以在发出去之前按字节截断历史。
-pub const MAX_CONTEXT_BYTES: usize = 256 * 1024;
-
 /// 每道题都要用，队列会克隆一份给智能体，因此这里派生 `Clone`
 #[derive(Clone)]
 pub struct DeepSeekSolver {
     http: reqwest::Client,
     api_key: String,
     base_url: String,
+    provider: String,
     pub model: String,
     /// 深度思考档位：构造时固定，配置变化由 `agent::shared` 重建实例
     thinking: ThinkingLevel,
@@ -161,22 +155,27 @@ struct StreamCall {
 }
 
 impl DeepSeekSolver {
-    pub fn new(cfg: &AiConfig) -> Result<Self> {
+    pub fn new(cfg: &ResolvedModel, scopes: crate::ai_store::ThinkingScopes) -> Result<Self> {
         let key = cfg.api_key.trim();
         if key.is_empty() {
             return Err(AppError::Api(
-                "尚未接入 AI：请先在答题页填写 DeepSeek API Key".into(),
+                "尚未接入 AI：请在智能体配置 → 模型库中为角色接入模型".into(),
             ));
         }
         // 默认模型名是第三方中转的口径，网关认不认思考字段只能靠试：
         // 盘上已经记过「不认」就直接按关闭处理，连超时也按 Off 档算。
-        let supported = crate::ai_store::stored_thinking_support(&cfg.base_url).unwrap_or(true);
+        let provider = cfg.provider.clone();
+        let supported = if provider == "openai" {
+            true
+        } else {
+            crate::ai_store::stored_thinking_support(&cfg.base_url).unwrap_or(true)
+        };
         // 超时按**配置档位**算，不跟着「网关不支持」的结论走：思考可能仍在服务端开着
         // （它不认字段不代表它不想），而客户端的超时是建连时定死的、后来自愈也改不回来。
         // 按 Off 的 90 秒建客户端，等于给恢复后的思考档套了个 90 秒绞索。
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(timeout_secs(
-                cfg.thinking_scopes.subjective,
+                scopes.subjective,
             )))
             .build()
             .map_err(|e| AppError::Api(format!("创建 AI 请求客户端失败: {e}")))?;
@@ -184,16 +183,21 @@ impl DeepSeekSolver {
             http,
             api_key: key.to_string(),
             base_url: cfg.base_url.trim_end_matches('/').to_string(),
-            model: cfg.model.clone(),
-            thinking: cfg.thinking_scopes.subjective,
+            provider,
+            model: cfg.model_id.clone(),
+            thinking: scopes.subjective,
             thinking_supported: Arc::new(AtomicBool::new(supported)),
             thinking_logged: Arc::new(AtomicBool::new(false)),
         })
     }
 
+    fn is_responses(&self) -> bool {
+        self.provider == "openai"
+    }
+
     /// 网关是否接受思考字段（探测结论；自适应之后可能由 `true` 变 `false`）
     pub fn thinking_supported(&self) -> bool {
-        self.thinking_supported.load(Ordering::Relaxed)
+        self.is_responses() || self.thinking_supported.load(Ordering::Relaxed)
     }
 
     /// 实际会生效的档位：网关不支持时一律 Off
@@ -201,7 +205,7 @@ impl DeepSeekSolver {
     /// 公开是为了让上层按时档位联动超时（`agent::mod` 的单轮 `model_timeout`），
     /// 上层不必自己判断网关能力——降级结论在这里已经合过一次。
     pub fn thinking_level(&self) -> ThinkingLevel {
-        if self.thinking_supported() {
+        if self.is_responses() || self.thinking_supported() {
             self.thinking
         } else {
             ThinkingLevel::Off
@@ -379,6 +383,9 @@ impl DeepSeekSolver {
     /// 上层会按题目形状下调档位（见 `agent::thinking_for_question`）：
     /// 代码符号密集的简单题开 high 只会把推理拉长，答案不变。
     pub async fn complete_with(&self, content: Value, level: ThinkingLevel) -> Result<String> {
+        if self.is_responses() {
+            return self.complete_with_responses(content, level).await;
+        }
         let mut body = json!({
             "model": self.model,
             "messages": [
@@ -408,6 +415,11 @@ impl DeepSeekSolver {
         max_tokens: u32,
         level: ThinkingLevel,
     ) -> Result<String> {
+        if self.is_responses() {
+            return self
+                .complete_short_responses(system, user, max_tokens, level)
+                .await;
+        }
         let mut body = json!({
             "model": self.model,
             "messages": [
@@ -465,7 +477,9 @@ impl DeepSeekSolver {
         tools: Option<&[Value]>,
         level: ThinkingLevel,
     ) -> Result<ChatTurn> {
-        let messages = capped_context(messages);
+        if self.is_responses() {
+            return self.chat_messages_responses(messages, tools, level).await;
+        }
         let mut body = json!({
             "model": self.model,
             "messages": messages,
@@ -497,7 +511,11 @@ impl DeepSeekSolver {
         level: ThinkingLevel,
         on_delta: &mut (dyn FnMut(StreamKind, &str) + Send),
     ) -> Result<ChatTurn> {
-        let messages = capped_context(messages);
+        if self.is_responses() {
+            return self
+                .chat_messages_stream_responses(messages, tools, level, on_delta)
+                .await;
+        }
         let mut body = json!({
             "model": self.model,
             "messages": messages,
@@ -525,6 +543,11 @@ impl DeepSeekSolver {
         level: ThinkingLevel,
         on_delta: &mut (dyn FnMut(StreamKind, &str) + Send),
     ) -> Result<String> {
+        if self.is_responses() {
+            return self
+                .complete_stream_responses(content, level, on_delta)
+                .await;
+        }
         let mut body = json!({
             "model": self.model,
             "messages": [
@@ -558,6 +581,11 @@ impl DeepSeekSolver {
         level: ThinkingLevel,
         on_delta: &mut (dyn FnMut(StreamKind, &str) + Send),
     ) -> Result<String> {
+        if self.is_responses() {
+            return self
+                .complete_short_stream_responses(system, user, max_tokens, level, on_delta)
+                .await;
+        }
         let mut body = json!({
             "model": self.model,
             "messages": [
@@ -589,6 +617,357 @@ impl DeepSeekSolver {
             );
             budget = widened;
         }
+    }
+
+    async fn complete_with_responses(&self, content: Value, level: ThinkingLevel) -> Result<String> {
+        let messages = vec![
+            json!({"role": "system", "content": system_prompt()}),
+            json!({"role": "user", "content": content}),
+        ];
+        let body =
+            crate::ai_responses::build_body(&self.model, &messages, None, level, false, None)?;
+        let data = self.post_responses(&body).await?;
+        parse_answer_responses(&data)
+    }
+
+    async fn complete_short_responses(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        level: ThinkingLevel,
+    ) -> Result<String> {
+        let messages = vec![
+            json!({"role": "system", "content": system}),
+            json!({"role": "user", "content": user}),
+        ];
+        let mut body = crate::ai_responses::build_body(
+            &self.model,
+            &messages,
+            None,
+            level,
+            false,
+            Some(max_tokens),
+        )?;
+        let ceiling = max_tokens.max(SHORT_RETRY_MAX_TOKENS);
+        let mut budget = max_tokens.max(1);
+        loop {
+            body["max_output_tokens"] = json!(budget);
+            let data = self.post_responses(&body).await?;
+            let turn = crate::ai_responses::parse_response(&data)?;
+            if !turn.content.trim().is_empty() || budget >= ceiling {
+                return parse_answer_responses(&data);
+            }
+            let widened = budget.saturating_mul(8).min(ceiling);
+            crate::diag::log(
+                "ai",
+                &format!(
+                    "OpenAI Responses 短补全 content 为空（max_output_tokens={budget}），放宽到 {widened} 重发一次"
+                ),
+            );
+            budget = widened;
+        }
+    }
+
+    async fn chat_messages_responses(
+        &self,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        level: ThinkingLevel,
+    ) -> Result<ChatTurn> {
+        let body = crate::ai_responses::build_body(
+            &self.model,
+            messages,
+            tools,
+            level,
+            false,
+            Some(16384),
+        )?;
+        let data = self.post_responses(&body).await?;
+        parse_responses_turn(&data)
+    }
+
+    async fn chat_messages_stream_responses(
+        &self,
+        messages: &[Value],
+        tools: Option<&[Value]>,
+        level: ThinkingLevel,
+        on_delta: &mut (dyn FnMut(StreamKind, &str) + Send),
+    ) -> Result<ChatTurn> {
+        let body = crate::ai_responses::build_body(
+            &self.model,
+            messages,
+            tools,
+            level,
+            true,
+            Some(16384),
+        )?;
+        let stream = self
+            .stream_responses_body(&body, &mut |kind, text| match kind {
+                crate::ai_responses::DeltaKind::Content => on_delta(StreamKind::Content, text),
+                crate::ai_responses::DeltaKind::Reasoning => {
+                    on_delta(StreamKind::Reasoning, text)
+                }
+            })
+            .await?;
+        responses_turn_to_chat_turn(stream.into_turn()?)
+    }
+
+    async fn complete_stream_responses(
+        &self,
+        content: Value,
+        level: ThinkingLevel,
+        on_delta: &mut (dyn FnMut(StreamKind, &str) + Send),
+    ) -> Result<String> {
+        let messages = vec![
+            json!({"role": "system", "content": system_prompt()}),
+            json!({"role": "user", "content": content}),
+        ];
+        let body =
+            crate::ai_responses::build_body(&self.model, &messages, None, level, true, None)?;
+        let stream = self
+            .stream_responses_body(&body, &mut |kind, text| match kind {
+                crate::ai_responses::DeltaKind::Content => on_delta(StreamKind::Content, text),
+                crate::ai_responses::DeltaKind::Reasoning => {
+                    on_delta(StreamKind::Reasoning, text)
+                }
+            })
+            .await?;
+        let turn = stream.into_turn()?;
+        let text = turn.content.trim();
+        if text.is_empty() {
+            return Err(AppError::Api("OpenAI Responses 流式补全没有返回正文".into()));
+        }
+        Ok(text.to_string())
+    }
+
+    async fn complete_short_stream_responses(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        level: ThinkingLevel,
+        on_delta: &mut (dyn FnMut(StreamKind, &str) + Send),
+    ) -> Result<String> {
+        let messages = vec![
+            json!({"role": "system", "content": system}),
+            json!({"role": "user", "content": user}),
+        ];
+        let mut body = crate::ai_responses::build_body(
+            &self.model,
+            &messages,
+            None,
+            level,
+            true,
+            Some(max_tokens),
+        )?;
+        let ceiling = max_tokens.max(SHORT_RETRY_MAX_TOKENS);
+        let mut budget = max_tokens.max(1);
+        loop {
+            body["max_output_tokens"] = json!(budget);
+            let stream = self
+                .stream_responses_body(&body, &mut |kind, text| match kind {
+                    crate::ai_responses::DeltaKind::Content => {
+                        on_delta(StreamKind::Content, text)
+                    }
+                    crate::ai_responses::DeltaKind::Reasoning => {
+                        on_delta(StreamKind::Reasoning, text)
+                    }
+                })
+                .await?;
+            let turn = stream.into_turn()?;
+            let text = turn.content.trim().to_string();
+            if !text.is_empty() {
+                return Ok(text);
+            }
+            if budget >= ceiling {
+                return Err(AppError::Api(
+                    "OpenAI Responses 流式短补全没有返回正文".into(),
+                ));
+            }
+            let widened = budget.saturating_mul(8).min(ceiling);
+            crate::diag::log(
+                "ai",
+                &format!(
+                    "OpenAI Responses 短补全流式 content 为空（max_output_tokens={budget}），放宽到 {widened} 重发一次"
+                ),
+            );
+            budget = widened;
+        }
+    }
+
+    async fn post_responses(&self, body: &Value) -> Result<Value> {
+        let url = crate::ai_responses::endpoint(&self.base_url);
+        let mut attempt = 0usize;
+        loop {
+            let (status, text) = match self
+                .http
+                .post(&url)
+                .bearer_auth(&self.api_key)
+                .json(body)
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    match resp.text().await {
+                        Ok(text) => (status, text),
+                        Err(e) if e.is_timeout() => return Err(timeout_error(&e)),
+                        Err(e) if self.can_retry(attempt) => {
+                            self.backoff(attempt, &format!("Responses 读取响应失败: {e}"))
+                                .await;
+                            attempt += 1;
+                            continue;
+                        }
+                        Err(e) => {
+                            return Err(AppError::Api(format!(
+                                "读取 OpenAI Responses 响应失败: {e}"
+                            )));
+                        }
+                    }
+                }
+                Err(e) => {
+                    if e.is_timeout() {
+                        return Err(timeout_error(&e));
+                    }
+                    if self.can_retry(attempt) && (e.is_connect() || e.is_request()) {
+                        self.backoff(attempt, &format!("Responses 请求失败: {e}"))
+                            .await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(AppError::Api(format!("OpenAI Responses 请求失败: {e}")));
+                }
+            };
+            if status.is_success() {
+                let data: Value = serde_json::from_str(&text).map_err(|e| {
+                    AppError::Api(format!("OpenAI Responses 响应不是 JSON: {e}"))
+                })?;
+                if let Some(error) = data.get("error").filter(|v| !v.is_null()) {
+                    return Err(AppError::Api(format!(
+                        "OpenAI Responses 错误: {}",
+                        truncate(&error.to_string(), 300)
+                    )));
+                }
+                return Ok(data);
+            }
+            if self.can_retry(attempt)
+                && (status.is_server_error() || status.as_u16() == 429)
+            {
+                self.backoff(
+                    attempt,
+                    &format!("OpenAI Responses HTTP {status} {}", truncate(&text, 120)),
+                )
+                .await;
+                attempt += 1;
+                continue;
+            }
+            return Err(AppError::Api(format!(
+                "OpenAI Responses HTTP {status}: {}",
+                truncate(&text, 300)
+            )));
+        }
+    }
+
+    async fn post_stream_responses(&self, body: &Value) -> Result<reqwest::Response> {
+        let url = crate::ai_responses::endpoint(&self.base_url);
+        let mut attempt = 0usize;
+        loop {
+            match self
+                .http
+                .post(&url)
+                .bearer_auth(&self.api_key)
+                .json(body)
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return Ok(resp);
+                    }
+                    let text = resp.text().await.unwrap_or_default();
+                    if self.can_retry(attempt)
+                        && (status.is_server_error() || status.as_u16() == 429)
+                    {
+                        self.backoff(
+                            attempt,
+                            &format!("OpenAI Responses HTTP {status} {}", truncate(&text, 120)),
+                        )
+                        .await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(AppError::Api(format!(
+                        "OpenAI Responses HTTP {status}: {}",
+                        truncate(&text, 300)
+                    )));
+                }
+                Err(e) => {
+                    if e.is_timeout() {
+                        return Err(timeout_error(&e));
+                    }
+                    if self.can_retry(attempt) && (e.is_connect() || e.is_request()) {
+                        self.backoff(attempt, &format!("Responses 请求失败: {e}"))
+                            .await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(AppError::Api(format!("OpenAI Responses 请求失败: {e}")));
+                }
+            }
+        }
+    }
+
+    async fn stream_responses_body(
+        &self,
+        body: &Value,
+        on_delta: &mut (dyn FnMut(crate::ai_responses::DeltaKind, &str) + Send),
+    ) -> Result<crate::ai_responses::ResponsesStream> {
+        let mut response = self.post_stream_responses(body).await?;
+        let mut stream = crate::ai_responses::ResponsesStream::default();
+        let mut buffer: Vec<u8> = Vec::new();
+        let mut done = false;
+        while !done {
+            let chunk = match response.chunk().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(e) if e.is_timeout() => return Err(timeout_error(&e)),
+                Err(e) => {
+                    return Err(AppError::Api(format!(
+                        "读取 OpenAI Responses 流式响应失败: {e}"
+                    )));
+                }
+            };
+            buffer.extend_from_slice(&chunk);
+            while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+                let raw: Vec<u8> = buffer.drain(..=position).collect();
+                let line = String::from_utf8_lossy(&raw);
+                let line = line.trim_end_matches(['\r', '\n']);
+                if line.is_empty() {
+                    continue;
+                }
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data == "[DONE]" {
+                    done = true;
+                    break;
+                }
+                stream.absorb(data, on_delta)?;
+            }
+        }
+        let tail = String::from_utf8_lossy(&buffer).trim().to_string();
+        if !tail.is_empty() {
+            if let Some(data) = tail.strip_prefix("data:") {
+                let data = data.trim();
+                if !data.is_empty() && data != "[DONE]" {
+                    stream.absorb(data, on_delta)?;
+                }
+            }
+        }
+        Ok(stream)
     }
 
     /// 读完整条 SSE 流并累积；正文分片实时回调
@@ -1061,14 +1440,10 @@ impl DeepSeekSolver {
             }
             if !data_files.is_empty() {
                 // 数据文件不读进 prompt：几万行既塞不下也没意义，
-                // 模型必须在 run_python 里用 pandas 真的读这个文件，
-                // 否则就会开始编数据。
+                // 只交代文件名，结论按题面与常识作答，不编具体数值。
                 prompt.push_str("\n\n【题目数据文件】");
                 prompt.push_str(&data_files.join("、"));
-                prompt.push_str(
-                    "（已放在本次任务的工作目录：直接用 pandas.read_csv(文件名) 读取，\
-                     禁止凭想象编造数据；写代码前先看列名与行数）",
-                );
+                prompt.push_str("（已放在本次任务的工作目录；无法逐行查看，不要编造其中的具体数值）");
             }
         }
         let has_option_images = question.options.iter().any(|o| !o.images.is_empty());
@@ -1144,81 +1519,6 @@ fn image_part(url: String) -> Value {
     json!({"type": "image_url", "image_url": {"url": url}})
 }
 
-/// 一条消息序列化后的字节数（按 UTF-8 计，和中转网关的口径一致）
-fn bytes_of(messages: &[Value]) -> usize {
-    messages.iter().map(|item| item.to_string().len()).sum()
-}
-
-fn role_of(message: &Value) -> Option<&str> {
-    message.get("role").and_then(Value::as_str)
-}
-
-/// 把上下文压到 [`MAX_CONTEXT_BYTES`] 以内
-///
-/// 保留两段：
-/// - 头部：全部 system 消息 + 第一条 user（本题题面与题面图片）；
-/// - 尾部：离当前最近的消息，能装多少装多少。
-///
-/// 中间被丢掉的都是历史上的「assistant → tool」往返，它们的结论已经体现在
-/// 后续的代码与正文里。起点不能落在 `tool` 上：孤立的工具回执没有对应的
-/// `tool_calls`，服务端会直接 400。
-fn capped_context(messages: &[Value]) -> Vec<Value> {
-    let total = bytes_of(messages);
-    if total <= MAX_CONTEXT_BYTES {
-        return messages.to_vec();
-    }
-
-    // 头部：system 段 + 第一条 user。题面不能被截，否则模型答的就不是这道题。
-    let mut head = 0usize;
-    while head < messages.len() && role_of(&messages[head]) == Some("system") {
-        head += 1;
-    }
-    if head < messages.len() && role_of(&messages[head]) == Some("user") {
-        head += 1;
-    }
-
-    let mut start = messages.len();
-    let mut kept = bytes_of(&messages[..head]);
-    while start > head {
-        let index = start - 1;
-        let size = messages[index].to_string().len();
-        if kept + size > MAX_CONTEXT_BYTES {
-            break;
-        }
-        kept += size;
-        start = index;
-    }
-    // 起点落在 tool 上会形成「没有 tool_calls 的工具回执」，直接跳过它
-    while start < messages.len() && role_of(&messages[start]) == Some("tool") {
-        start += 1;
-    }
-
-    let mut out = messages[..head].to_vec();
-    out.extend_from_slice(&messages[start..]);
-    crate::diag::log(
-        "agent",
-        &format!(
-            "上下文 {}KB 超过上限，丢弃中间 {} 条历史（头部 {} 条保留）",
-            total / 1024,
-            start.saturating_sub(head),
-            head
-        ),
-    );
-    if kept > MAX_CONTEXT_BYTES {
-        // 题面自身（题干文本 + 题面图片 data URL）就已经超限：没有可丢的历史，
-        // 只能如实记录，由题目侧决定要不要减少图片
-        crate::diag::log(
-            "agent",
-            &format!(
-                "题面自身 {}KB 已超过上限 {}KB，本题无法再压缩",
-                kept / 1024,
-                MAX_CONTEXT_BYTES / 1024
-            ),
-        );
-    }
-    out
-}
-
 /// 取响应里的正文原文（不 trim、不抢救）
 ///
 /// 给「先判断要不要重发」这类决策用：只想问一句「正文是不是空的」，
@@ -1234,6 +1534,52 @@ fn message_content(data: &Value) -> &str {
 /// 打开思考档后多了一种失败形态：模型把预算全用在推理上，`content` 为空、
 /// 只剩 `reasoning_content`。这时直接判失败等于把「其实想到了」丢掉，所以补一层
 /// 抢救——**只对 content 为空生效**，非空时与改造前逐字节一致。
+fn parse_answer_responses(data: &Value) -> Result<String> {
+    let turn = crate::ai_responses::parse_response(data)?;
+    if !turn.content.is_empty() {
+        return Ok(turn.content);
+    }
+    let reasoning = turn.reasoning.trim();
+    if !reasoning.is_empty() {
+        if let Some(text) = rescue_from_reasoning(reasoning) {
+            crate::diag::log("ai", "OpenAI Responses 正文为空，已从 reasoning 中救援答案");
+            return Ok(text);
+        }
+    }
+    Err(AppError::Api(format!(
+        "OpenAI Responses 响应没有正文与可用推理内容: {}",
+        truncate(&data.to_string(), 300)
+    )))
+}
+
+fn parse_responses_turn(data: &Value) -> Result<ChatTurn> {
+    let turn = crate::ai_responses::parse_response(data)?;
+    responses_turn_to_chat_turn(turn)
+}
+
+fn responses_turn_to_chat_turn(turn: crate::ai_responses::Turn) -> Result<ChatTurn> {
+    let truncated = turn.truncated;
+    if turn.content.is_empty() && turn.tool_calls.is_empty() && !truncated {
+        return Err(AppError::Api(
+            "OpenAI Responses 既没有返回正文也没有请求工具".into(),
+        ));
+    }
+    Ok(ChatTurn {
+        content: turn.content,
+        tool_calls: turn
+            .tool_calls
+            .into_iter()
+            .map(|call| ToolCall {
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments,
+            })
+            .collect(),
+        raw_message: turn.raw_message,
+        truncated,
+    })
+}
+
 fn parse_answer(data: &Value) -> Result<String> {
     let message = data.pointer("/choices/0/message");
     let content = message
@@ -1401,8 +1747,8 @@ fn parse_turn(data: &Value) -> Result<ChatTurn> {
     // 早前这里 remove 掉它是为了省 256KB 上下文预算，但服务端的思考模式**强制要求**
     // 把上一轮的 reasoning_content 回传，否则下一轮直接 400：
     //   "The `reasoning_content` in the thinking mode must be passed back to the API."
-    // 表现为工具循环跑到第 N 轮整份作业失败（2026-11-17 真机事故）。预算由
-    // `capped_context` 统一裁，别在这里做二次裁剪。
+    // 表现为工具循环跑到第 N 轮整份作业失败（2026-11-17 真机事故）。上下文预算
+    // 由 context 内核在 prepare 阶段统一投影/截断，这里不再二次裁剪。
     let content = message
         .get("content")
         .and_then(Value::as_str)
@@ -1594,46 +1940,6 @@ mod tests {
         assert!(ThinkingLevel::parse("max").is_err());
     }
 
-    /// 超限时丢掉中间历史，但头部的 system + 题面必须留着
-    #[test]
-    fn caps_context_and_keeps_head() {
-        let mut messages = vec![
-            json!({"role": "system", "content": "规则"}),
-            json!({"role": "user", "content": "题面"}),
-        ];
-        // 20 轮工具往返，每轮 20KB，总量远超 256KB
-        for i in 0..20 {
-            let blob = "x".repeat(20 * 1024);
-            messages.push(json!({
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": format!("c{i}"), "type": "function",
-                    "function": {"name": "run_python", "arguments": "{}"}}]
-            }));
-            messages.push(json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": blob}));
-        }
-        assert!(bytes_of(&messages) > MAX_CONTEXT_BYTES);
-
-        let capped = capped_context(&messages);
-        assert!(bytes_of(&capped) <= MAX_CONTEXT_BYTES, "压缩后仍然超限");
-        assert_eq!(capped[0]["role"], "system");
-        assert_eq!(capped[1]["role"], "user");
-        // 起点不能是孤立的工具回执，服务端会 400
-        assert_ne!(capped[2]["role"], "tool");
-        // 最后一条必须还在：那是最新的工具结果
-        assert_eq!(capped.last().unwrap(), messages.last().unwrap());
-    }
-
-    /// 没超限时一条都不能动
-    #[test]
-    fn keeps_short_context_untouched() {
-        let messages = vec![
-            json!({"role": "system", "content": "规则"}),
-            json!({"role": "user", "content": "题面"}),
-        ];
-        assert_eq!(capped_context(&messages), messages);
-    }
-
     /// 超时按档位联动：Off 90s / Low 120s / 思考档 240s（≥ 上层单题预算，见常量注释）
     #[test]
     fn timeout_secs_follows_level() {
@@ -1798,14 +2104,22 @@ mod tests {
     }
 
     fn solver(base_url: &str, level: ThinkingLevel) -> DeepSeekSolver {
-        let cfg = AiConfig {
+        let cfg = ResolvedModel {
+            provider: "deepseek".into(),
             api_key: "sk-test-0123456789abcdef".to_string(),
             base_url: base_url.to_string(),
-            model: "deepseek-flash".to_string(),
-            thinking_scopes: crate::ai_store::ThinkingScopes::from_legacy(level),
-            ..AiConfig::default()
+            model_id: "deepseek-flash".to_string(),
+            caps: crate::ai_store::ModelCaps {
+                text: true,
+                ..Default::default()
+            },
+            context_window: 1_000_000,
         };
-        DeepSeekSolver::new(&cfg).unwrap()
+        DeepSeekSolver::new(
+            &cfg,
+            crate::ai_store::ThinkingScopes::from_legacy(level),
+        )
+        .unwrap()
     }
 
     /// 测试专用：换成毫秒级超时，免得真的等 240s
@@ -2115,14 +2429,17 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_two_rounds_with_poisoned_thinking_flag() {
-        let dir = std::path::Path::new(r"C:\Users\87832\AppData\Roaming\com.qingqian.app");
-        let cfg = crate::ai_store::AiStore::new(dir).load().expect("读配置");
-        assert!(!cfg.api_key.is_empty(), "盘上没配 Key，跳过前先确认");
-        let solver = DeepSeekSolver::new(&cfg).expect("构造 solver");
+        let data = std::path::Path::new(r"C:\Users\87832\AppData\Roaming\com.qingqian.app");
+        let dir = crate::ai_store::newest_account_models(data, crate::models::AgentKind::Answer)
+            .expect("桌面端还没有任何账号的模型配置");
+        let cfg = crate::ai_store::AiStore::at(&dir).load().expect("读配置");
+        assert!(!cfg.solver_worker.api_key.is_empty(), "盘上没配 Key，跳过前先确认");
+        let solver = DeepSeekSolver::new(&cfg.solver_worker, cfg.thinking_scopes)
+            .expect("构造 solver");
         println!(
             "base_url={} model={} thinking={:?} stored_supported={}",
-            cfg.base_url,
-            cfg.model,
+            cfg.solver_worker.base_url,
+            cfg.solver_worker.model_id,
             cfg.thinking_scopes.subjective,
             solver.thinking_supported()
         );

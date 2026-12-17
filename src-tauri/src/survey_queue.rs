@@ -110,7 +110,7 @@ async fn advance(
         (state.url.clone(), state.course_name.clone())
     };
 
-    let paper = survey::fetch_paper(&session.client, &url).await?;
+    let mut paper = survey::fetch_paper(&session.client, &url).await?;
     if paper.ended {
         return Err(AppError::Api(format!("「{course_name}」的问卷已结束")));
     }
@@ -126,6 +126,13 @@ async fn advance(
         return Err(AppError::Api("问卷页里没有解析到题目".into()));
     }
 
+    // 场景事实：课程名，注入审题/做题题面/指挥官（中性事实，不作推断依据）
+    let scene = format!("课程：{course_name}");
+    paper
+        .questions
+        .iter_mut()
+        .for_each(|q| q.course = Some(scene.clone()));
+
     // 先确认活动还开着：已结束时直接放弃，不要白跑一遍模型调用
     survey::check_active(&session.client, &paper).await?;
     {
@@ -133,6 +140,11 @@ async fn advance(
         state.total = paper.questions.len();
     }
 
+    // 主控自持审题 + 主控备齐附件：判断与材料供给都不再经过做题智能体
+    let judge = crate::control::judge::ControlJudge::new(agent.solver());
+    let supervisor = crate::agent_next::supervisor::ControlSupervisor::new(agent.solver());
+    let mut provision =
+        crate::control::provision::ChaoxingProvisioner::new(&session.client, &paper.questions);
     let context = SurveyContext {
         agent,
         client: &session.client,
@@ -148,7 +160,8 @@ async fn advance(
         task_base: task_dir.to_path_buf(),
         cancel,
     };
-    let mut control = ControlAgent::new(&backend, &mut source, &sink, &emitter, config);
+    let mut control =
+        ControlAgent::new(&backend, judge, &supervisor, &provision, &mut source, &sink, &emitter, config);
     control.run().await?;
 
     // 用户中途停止：本轮不提交

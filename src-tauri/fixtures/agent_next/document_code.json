@@ -11,10 +11,9 @@
       "content": "",
       "tool_calls": [
         {
-          "name": "run_python",
+          "name": "run_command",
           "arguments": {
-            "file_name": "main.py",
-            "code": "values = [3, 5, 8, 13, 21]\nprint('mean', sum(values) / len(values))"
+            "command": "python main.py"
           }
         }
       ]
@@ -26,7 +25,8 @@
         {
           "name": "code_shot",
           "arguments": {
-            "file": "main.py"
+            "file": "main.py",
+            "output": "mean 10.0"
           }
         }
       ]
@@ -55,11 +55,11 @@
   ],
   "tool_results": [
     {
-      "content": "{\"ok\":true,\"stdout\":\"mean 10.0\\n\"}",
+      "content": "{\"ok\":true,\"exit_code\":0,\"timed_out\":false,\"truncated\":false,\"stdout\":\"mean 10.0\\n\",\"elapsed_ms\":130}",
       "artifacts": []
     },
     {
-      "content": "{\"ok\":true,\"roles\":{\"code\":\"code-shot-code.png\",\"terminal\":\"code-shot-terminal.png\"}}",
+      "content": "{\"ok\":true,\"files\":[\"code-shot-code.png\",\"code-shot-terminal.png\"],\"roles\":[{\"file\":\"code-shot-code.png\",\"role\":\"code\"},{\"file\":\"code-shot-terminal.png\",\"role\":\"terminal\"}],\"markdown\":\"![代码](code-shot-code.png)\\n\\n![运行结果](code-shot-terminal.png)\",\"pages\":2}",
       "artifacts": [
         {
           "kind": "png",

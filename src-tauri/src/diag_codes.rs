@@ -78,11 +78,16 @@ fn class_of(error: &AppError) -> &'static str {
         AppError::Session(_) => "21",
         AppError::LocationSync(_) => "22",
         AppError::Platform(_) => "23",
+        // 本地终端（PTY）链路：独立大类，避免与网页登录（23）混在一张报表里
+        AppError::LocalShell(_) => "30",
         AppError::Page(_) => "28",
         AppError::Overlay(_) => "24",
         AppError::Permission(_) => "25",
         AppError::Update(_) => "26",
         AppError::Io(_) => "27",
+        AppError::NetBlock(_) => "29",
+        // 配置缺失（主动提示类）：归入接口类 18 的大类，调试日志保留原文
+        AppError::Config { .. } => "18",
     }
 }
 

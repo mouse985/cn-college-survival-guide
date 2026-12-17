@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
+import { getItem, setItem } from "../qqstore";
 import type {
   Course,
   QueueStatus,
@@ -46,7 +47,7 @@ function formatSec(total: number): string {
 const SPEED_KEY = "qingqian.study-speed";
 
 function loadSpeed(): number {
-  const raw = Number(window.localStorage.getItem(SPEED_KEY));
+  const raw = Number(getItem(SPEED_KEY));
   return raw === 1.5 || raw === 2 ? raw : 1;
 }
 
@@ -267,7 +268,7 @@ export default function StudyPad({ uid, course }: Props) {
   const pickSpeed = (next: number) => {
     if (queueRunning) return;
     setSpeed(next);
-    window.localStorage.setItem(SPEED_KEY, String(next));
+    setItem(SPEED_KEY, String(next));
   };
 
   /** 跳系统设置申请悬浮窗权限；回到应用后由 focus 事件刷新授权状态 */

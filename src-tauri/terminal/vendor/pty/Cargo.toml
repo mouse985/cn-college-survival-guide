@@ -1,0 +1,45 @@
+# [qingqian] vendored from codex-rs/utils/pty：workspace 引用改具体版本，dev-deps 剥除 codex 内部 crate。
+# 包名保留 codex 原名，使源码 use 路径零改动（照 rustdesk vendored 先例）。
+[package]
+edition = "2024"
+name = "codex-utils-pty"
+version = "0.1.0"
+
+[dependencies]
+anyhow = "1"
+portable-pty = "0.9.0"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+ctor = "0.6.3"
+tempfile = "3.23.0"
+pretty_assertions = "1.4.1"
+
+[target.'cfg(windows)'.dependencies]
+filedescriptor = "0.8.3"
+lazy_static = "1"
+log = "0.4"
+shared_library = "0.1.9"
+# [qingqian] 加 "std" feature：winapi::ctypes::c_void 只有带 std feature 时才是
+# std::ffi::c_void 的别名（否则是独立空枚举）。上游 codex 靠依赖树 feature 联合间接启用，
+# 这里显式钉住，否则 psuedocon/procthreadattr 的 HPCON 与 std c_void 类型不匹配。
+winapi = { version = "0.3.9", features = [
+    "std",
+    "handleapi",
+    "jobapi",
+    "jobapi2",
+    "libloaderapi",
+    "minwinbase",
+    "processthreadsapi",
+    "synchapi",
+    "winbase",
+    "wincon",
+    "winerror",
+    "winnt",
+] }
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
+nix = { version = "0.28", features = ["fs", "user"] }
+
+[lib]
+doctest = false

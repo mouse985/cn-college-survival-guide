@@ -532,6 +532,23 @@ impl ChaoxingClient {
 
     /// 统一发请求：带 Cookie、回写 Set-Cookie、非 2xx 直接报错、检测风控页
     async fn send(&self, req: reqwest::RequestBuilder, url: &str) -> Result<String> {
+        let t0 = crate::diag::now_ms();
+        let out = self.send_inner(req, url).await;
+        let cost = crate::diag::now_ms() - t0;
+        if cost >= 200 || out.is_err() {
+            crate::diag::log(
+                "web",
+                &format!(
+                    "[接口] {cost}ms {}{}",
+                    url.chars().take(120).collect::<String>(),
+                    if out.is_err() { " 失败" } else { "" }
+                ),
+            );
+        }
+        out
+    }
+
+    async fn send_inner(&self, req: reqwest::RequestBuilder, url: &str) -> Result<String> {
         let resp = req
             .header("Cookie", self.cookie_header())
             .send()

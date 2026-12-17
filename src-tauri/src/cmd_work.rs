@@ -6,11 +6,10 @@ use crate::diag;
 use crate::entitlement;
 use crate::error::{AppError, Result};
 use crate::models::{
-    AnswerQueueSnapshot, Course, WorkQueueItem, WorkQueueSnapshot, WorkStatus, WorkTask,
+    AnswerQueueSnapshot, Course, Platform, WorkQueueItem, WorkQueueSnapshot, WorkStatus, WorkTask,
 };
 use crate::state::{self, AppState};
 use crate::study_overlay;
-use crate::tools;
 use crate::user_auth;
 
 /// 作业任务点扫描事件：进度 + 本章新扫到的任务点
@@ -31,7 +30,7 @@ pub(crate) struct WorkScanEvent {
 /// 不需要用户粘贴链接，切课程只要能拿到 courseId/classId/cpi 就能用。
 #[tauri::command]
 pub(crate) async fn scan_course_works(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     uid: String,
     course_id: i64,
@@ -48,8 +47,8 @@ pub(crate) async fn scan_course_works(
         image_url: String::new(),
         ended: false,
     };
-    // 原文落盘目录：结构对不上时直接看文件，避免反复猜
-    let dir = tools::output_dir(&app, "work")?;
+    // 原文落盘目录：挂在平台账号节点下，与考试原文同一棵树
+    let dir = crate::paths::platform_work_dir(Platform::Chaoxing, &uid, "homework")?;
     api::work::scan_works_for_course(&session.client, &course, &dir).await
 }
 
@@ -87,12 +86,7 @@ pub(crate) async fn start_work_queue(
     if items.is_empty() {
         return Err(AppError::Api("没有可作答的作业（卡片缺少直链）".into()));
     }
-    let ai = state.ai_store.load()?;
-    if ai.api_key.trim().is_empty() {
-        return Err(AppError::Api(
-            "尚未接入 AI 模型：请先填写 DeepSeek API Key".into(),
-        ));
-    }
+    state.ai_store.load()?;
 
     // 主进程先做一次快速失败，最终互斥判定在 `:core`
     let core_state = core::read_state(&app)?;
@@ -290,12 +284,7 @@ pub(crate) async fn start_answer_queue(
     if tasks.is_empty() {
         return Err(AppError::Api("没有可作答的任务点".into()));
     }
-    let ai = state.ai_store.load()?;
-    if ai.api_key.trim().is_empty() {
-        return Err(AppError::Api(
-            "尚未接入 AI 模型：请先填写 DeepSeek API Key".into(),
-        ));
-    }
+    state.ai_store.load()?;
 
     let core_state = core::read_state(&app)?;
     if let Some(same) = core_state

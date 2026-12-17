@@ -2,45 +2,46 @@
 //!
 //! 地址规则只此一份：页面地址栏脚本、命令处理与测试都以这里为准。
 
-use tauri::WebviewWindow;
-
 use crate::error::{AppError, Result};
 use crate::platform::BROWSER_HOME;
 
 use super::page::PAGE_GUARD;
 
-pub(crate) fn install_navigation_guard(window: &WebviewWindow) -> Result<()> {
+/// 装「答题中拦手动跳页」闸门（顶层窗口与多标签里的子 webview 通用）。
+///
+/// 回调要等主线程消息泵，所以必须在非主线程调用，别在主线程里等它。
+pub(crate) fn install_navigation_guard<H: super::window::RawWebview + ?Sized>(
+    host: &H,
+) -> Result<()> {
     use webview2_com::NavigationStartingEventHandler;
 
     let (tx, rx) = std::sync::mpsc::channel();
-    window
-        .with_webview(move |wv| {
-            let result = (|| -> std::result::Result<(), String> {
-                let core = unsafe { wv.controller().CoreWebView2() }.map_err(|e| e.to_string())?;
-                let handler = NavigationStartingEventHandler::create(Box::new(
-                    move |_sender, args| {
-                        let Some(args) = args else { return Ok(()) };
-                        if !PAGE_GUARD.load(std::sync::atomic::Ordering::SeqCst) {
-                            return Ok(());
-                        }
-                        let mut user = windows::core::BOOL::default();
-                        unsafe { args.IsUserInitiated(&mut user)? };
-                        if !user.as_bool() {
-                            return Ok(());
-                        }
-                        unsafe { args.SetCancel(true)? };
-                        crate::diag::log("web", "答题中，已拦截一次手动页面跳转");
-                        Ok(())
-                    },
-                ));
-                let mut token = 0i64;
-                unsafe { core.add_NavigationStarting(&handler, &mut token) }
-                    .map_err(|e| e.to_string())?;
-                Ok(())
-            })();
-            let _ = tx.send(result);
-        })
-        .map_err(|e| AppError::Platform(format!("安装页面跳转闸门失败: {e}")))?;
+    host.with_platform_webview(Box::new(move |wv| {
+        let result = (|| -> std::result::Result<(), String> {
+            let core = unsafe { wv.controller().CoreWebView2() }.map_err(|e| e.to_string())?;
+            let handler = NavigationStartingEventHandler::create(Box::new(
+                move |_sender, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    if !PAGE_GUARD.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    let mut user = windows::core::BOOL::default();
+                    unsafe { args.IsUserInitiated(&mut user)? };
+                    if !user.as_bool() {
+                        return Ok(());
+                    }
+                    unsafe { args.SetCancel(true)? };
+                    crate::diag::log("web", "答题中，已拦截一次手动页面跳转");
+                    Ok(())
+                },
+            ));
+            let mut token = 0i64;
+            unsafe { core.add_NavigationStarting(&handler, &mut token) }
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        let _ = tx.send(result);
+    }))?;
 
     rx.recv()
         .map_err(|e| AppError::Platform(format!("读取页面跳转闸门结果失败: {e}")))?

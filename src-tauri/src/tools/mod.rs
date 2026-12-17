@@ -74,55 +74,14 @@ fn sanitize_component(raw: &str) -> String {
     }
 }
 
-/// 题目工作区路径护栏：只接受绝对路径、不含 `..`、且最后一段是 `q-<id>`。
+/// 前端导出产物目录：`<cache>/exports/<kind>/`
 ///
-/// `run_python` 的 cwd 由宿主算好后传给运行时，模型不能指定；
-/// 这里再校验一次，防止参数被改写后把脚本落到别的目录。
-pub fn is_question_dir(path: &Path) -> bool {
-    if !path.is_absolute() {
-        return false;
-    }
-    if path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return false;
-    }
-    match path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => name.starts_with("q-") && name.len() > 2,
-        None => false,
-    }
-}
-
-/// 工具产物目录：`<app_cache>/tools/<kind>/`
+/// 放缓存目录而不是 app_data：这些文件（导出的 docx/图片）都是「导出→用户取走」
+/// 的中间物，放进缓存，系统管家的「清理缓存」能扫到并删掉。
 ///
-/// 放缓存目录而不是 app_data：这些文件（智能体生成的 docx/图片、扫描得到的页面原文）
-/// 都是「用完即弃」的中间物——上传或解析完就没有第二次用途。
-/// 放进缓存，系统管家（华为/小米等的"清理缓存"）能扫到并删掉，
-/// 不会像应用数据那样长期沉在私有目录里越积越多。
-///
-/// 代价是系统可能在任务进行中清掉缓存：实际不会发生——清理只在用户主动触发
-/// 或整机空闲时进行，而单个产物的生命周期只有几秒（生成→上传）。
-pub fn output_dir(app: &tauri::AppHandle, kind: &str) -> Result<PathBuf> {
-    let dir = tools_root(app)?.join(kind);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AppError::Store(format!("创建 {} 失败: {e}", dir.display())))?;
-    Ok(dir)
-}
-
-/// 工具产物根目录：`<app_cache>/tools/`
-///
-/// 题目工程清理器就扫这个目录下的 `q-*`。
-pub fn tools_root(app: &tauri::AppHandle) -> Result<PathBuf> {
-    use tauri::Manager;
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| AppError::Store(format!("取应用缓存目录失败: {e}")))?
-        .join("tools");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AppError::Store(format!("创建 {} 失败: {e}", dir.display())))?;
-    Ok(dir)
+/// 与账号无关：导出可以在任何账号下发生，甚至未登录时也会用到。
+pub fn output_dir(_app: &tauri::AppHandle, kind: &str) -> Result<PathBuf> {
+    crate::paths::exports_dir(kind)
 }
 
 /// 校验文件名只允许单独的目录内文件名，防止 `../` 或绝对路径逃出产物目录
@@ -140,7 +99,7 @@ pub fn safe_file_name(name: &str) -> Result<String> {
 /// 校验产物目录内的相对路径，允许子目录（如 `data/poem.txt`）
 ///
 /// 项目类作业的附件会按目录组织数据文件，只允许单层文件名会让模型
-/// 无处安放 `data/poem.txt`（2026-11-30 真机：write_file 直接报非法文件名，
+/// 无处安放 `data/poem.txt`（2026-11-30 真机：旧写文件工具直接报非法文件名，
 /// 白烧一轮且把老师要求的目录结构压平）。
 /// 每一段仍走 [`safe_file_name`]，因此 `..`、绝对路径、盘符、隐藏文件全部拒绝。
 pub fn safe_relative_path(name: &str) -> Result<PathBuf> {

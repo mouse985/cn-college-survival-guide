@@ -218,14 +218,11 @@ const BLOCK_TEXT_MAX: usize = 800;
 struct OverlayActivity {
     lines: Vec<serde_json::Value>,
     blocks: Vec<serde_json::Value>,
-    /// 已开始的正文轮数（来源行的「第 N 轮」）
-    round: u32,
 }
 
 static ACTIVITY: std::sync::Mutex<OverlayActivity> = std::sync::Mutex::new(OverlayActivity {
     lines: Vec::new(),
     blocks: Vec::new(),
-    round: 0,
 });
 
 fn now_millis() -> u64 {
@@ -236,7 +233,7 @@ fn now_millis() -> u64 {
 }
 
 fn snapshot(state: &OverlayActivity) -> serde_json::Value {
-    serde_json::json!({ "lines": state.lines, "blocks": state.blocks, "round": state.round })
+    serde_json::json!({ "lines": state.lines, "blocks": state.blocks })
 }
 
 /// 发布一条智能体动作，供悬浮窗实时展示。
@@ -264,12 +261,78 @@ pub(crate) fn clear_activity() {
     let mut state = ACTIVITY.lock().unwrap();
     state.lines.clear();
     state.blocks.clear();
-    state.round = 0;
     drop(state);
     #[cfg(target_os = "android")]
     if let Some(dir) = overlay_dir() {
         let _ = std::fs::remove_file(dir.join(ACTIVITY_FILE));
     }
+}
+
+/// 只清对话流，保留顶部动作签
+pub(crate) fn clear_activity_blocks() {
+    let payload = {
+        let mut state = ACTIVITY.lock().unwrap();
+        state.blocks.clear();
+        snapshot(&state)
+    };
+    write_activity_file(&payload);
+}
+
+// ---------------------------------------------------------------------------
+// 网页答题任务（内置浏览器页内 AI 作答）
+//
+// 它不是队列：没有 worker、没有心跳，就是一次按钮触发的整卷填答。
+// 但悬浮窗的强链接（窗口存在 ⇔ 任务在跑）需要知道「有任务在跑」，
+// 所以这里登记一个进程内的在跑标记：开始作答时落、收尾时清，
+// `desktop_tray::has_running_tasks` 读它来决定是否建窗/收窗。
+// ---------------------------------------------------------------------------
+
+/// 在跑的网页答题任务（Some 即在跑，值是展示用的标题）
+static WEB_TASK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 网页答题的取消标志：悬浮窗「停止」落下，填答循环在两题之间检查
+static WEB_TASK_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 网页答题开始：登记在跑标记并清空活动流（上一轮的段落不再留）
+pub(crate) fn web_task_begin(title: &str) {
+    *WEB_TASK.lock().unwrap() = Some(title.to_string());
+    WEB_TASK_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    clear_activity();
+    activity("ok", &format!("{title} 开始"));
+}
+
+/// 页面识别完成后补上真实标题（开始时只有入口标签，还没有页面标题）
+pub(crate) fn web_task_rename(title: &str) {
+    if let Some(slot) = WEB_TASK.lock().unwrap().as_mut() {
+        *slot = title.to_string();
+    }
+}
+
+/// 网页答题收尾：清掉在跑标记（悬浮窗对账线程随即撤窗）
+pub(crate) fn web_task_end() {
+    *WEB_TASK.lock().unwrap() = None;
+    WEB_TASK_CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 是否有网页答题在跑（`has_running_tasks` 的判定项之一）
+pub(crate) fn web_task_running() -> bool {
+    WEB_TASK.lock().unwrap().is_some()
+}
+
+/// 在跑任务的标题（悬浮窗卡片用）
+pub(crate) fn web_task_title() -> Option<String> {
+    WEB_TASK.lock().unwrap().clone()
+}
+
+/// 用户点了悬浮窗上的「停止」：填答循环在两题之间看到就退出
+pub(crate) fn web_task_cancel() {
+    WEB_TASK_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+    activity("warn", "已请求停止，本题结束后退出");
+}
+
+/// 停止标志是否已落下
+pub(crate) fn web_task_cancelled() -> bool {
+    WEB_TASK_CANCEL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// 流式落盘节流：模型每个 token 都写一次文件纯属浪费，悬浮窗也是每秒才读一次
@@ -285,6 +348,13 @@ static STREAM_LAST_WRITE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 /// 顶部动作行与对话流块都按 kind 续写：思考与正文各自成段，互不混排；
 /// 换段时轮数 +1，让「第 N 轮 · 流式输出」与对话流同步推进。
 pub(crate) fn activity_stream(kind: &str, delta: &str) {
+    activity_stream_src("agent", kind, delta);
+}
+
+/// 带「来源」的流式分片：`src` 为 `agent`（做题智能体）或 `ctrl`（主控判断点：
+/// 审题、指挥官、整卷抽取）。来源写进对话流块，前端按它打「控」印，
+/// 用户能分清哪段字是谁说的。
+pub(crate) fn activity_stream_src(src: &str, kind: &str, delta: &str) {
     // 对话流里的块类型：思考块独立成段，样式也不同
     let block_kind = if kind == "think" { "think" } else { "text" };
     let payload = {
@@ -296,6 +366,7 @@ pub(crate) fn activity_stream(kind: &str, delta: &str) {
             Some(block)
                 if block.get("stream").and_then(serde_json::Value::as_bool) == Some(true)
                     && block.get("kind").and_then(serde_json::Value::as_str) == Some(block_kind)
+                    && block.get("src").and_then(serde_json::Value::as_str).unwrap_or("agent") == src
         );
         if appending {
             if let Some(block) = state.blocks.last_mut() {
@@ -308,11 +379,11 @@ pub(crate) fn activity_stream(kind: &str, delta: &str) {
                 block["text"] = serde_json::json!(tail_chars(&text, BLOCK_TEXT_MAX));
             }
         } else {
-            state.round += 1;
             state.blocks.push(serde_json::json!({
                 "kind": block_kind,
                 "text": tail_chars(delta, BLOCK_TEXT_MAX),
                 "stream": true,
+                "src": src,
             }));
             trim_blocks(&mut state.blocks);
         }
@@ -368,34 +439,7 @@ pub(crate) fn activity_stream_end(kind: &str, fallback: &str) {
     write_activity_file(&payload);
 }
 
-/// 对话流里追加一枚工具签（设计稿的 `.tool-line`：圆点 + 工具名 + 耗时元信息）
-fn activity_tool(name: &str, meta: &str, ok: bool) {
-    let payload = {
-        let mut state = ACTIVITY.lock().unwrap();
-        state.blocks.push(serde_json::json!({
-            "kind": "tool",
-            "text": name,
-            "meta": meta,
-            "ok": ok,
-        }));
-        trim_blocks(&mut state.blocks);
-        snapshot(&state)
-    };
-    write_activity_file(&payload);
-}
-
-/// 对话流里追加一条提示（工具连续失败、熔断这类过程性说明）
-fn activity_note(text: &str) {
-    let payload = {
-        let mut state = ACTIVITY.lock().unwrap();
-        state.blocks.push(serde_json::json!({ "kind": "note", "text": text }));
-        trim_blocks(&mut state.blocks);
-        snapshot(&state)
-    };
-    write_activity_file(&payload);
-}
-
-/// 对话流里追加一条结构化块：轮次分隔 / 工具参数 / 工具回执
+/// 对话流里追加一条结构化块：工具参数 / 工具回执
 ///
 /// `meta` 是这行的抬头（工具名或耗时），前端按 kind 决定怎么排版：
 /// round 是细线分隔、args 是代码块、result 是回执摘要。
@@ -469,11 +513,10 @@ pub(crate) fn publish_agent_event(event: &crate::agent_next::progress::AgentEven
         // 思考与正文分开流：思考块灰底斜体，正文块宋体
         AgentEvent::Think { text } => activity_stream("think", text),
         AgentEvent::Token { text } => activity_stream("model", text),
-        AgentEvent::ModelTurn { step, elapsed_ms } => {
-            // 一回合结束：先把两类流都定稿，再落一条轮次分隔
+        AgentEvent::ModelTurn { .. } => {
+            // 一回合结束：两类流定稿。不落任何拼装块——对话流里只有模型说过的话
             activity_stream_end("think", "");
             activity_stream_end("model", "");
-            activity_block("round", &format!("第 {step} 轮"), &secs(*elapsed_ms));
         }
         AgentEvent::ToolCall {
             name,
@@ -493,20 +536,10 @@ pub(crate) fn publish_agent_event(event: &crate::agent_next::progress::AgentEven
                 text.push_str(" 无产出");
             }
             activity(if *ok { "tool" } else { "fail" }, &text);
-            // 对话流里的工具签：圆点 + 工具名 + 耗时，失败的签用朱砂点
-            let mut meta = secs(*elapsed_ms);
-            if *artifacts > 0 {
-                meta.push_str(&format!(" · 产物 {artifacts}"));
-            }
-            if !*productive {
-                meta.push_str(" · 无产出");
-            }
-            activity_tool(name, &meta, *ok);
-            // 模型「决定做什么」的凭据：调用参数原文
+            // 工具真实凭据：模型决定的参数原文 + 执行回执
             if !args.trim().is_empty() {
                 activity_block("args", args, name);
             }
-            // 执行回执：stdout 尾部 / 错误原因
             if !detail.trim().is_empty() {
                 activity_block("result", detail, name);
             }
@@ -514,17 +547,14 @@ pub(crate) fn publish_agent_event(event: &crate::agent_next::progress::AgentEven
         AgentEvent::Verify { ok, detail } => {
             if *ok {
                 activity("ok", "验证通过");
-                activity_tool("验证", "通过", true);
             } else {
                 let brief = tail_chars(detail, 40);
                 activity("fail", &format!("验证未过：{brief}"));
-                activity_tool("验证", &brief, false);
             }
             activity_block("result", detail, "验证");
         }
         AgentEvent::Notice { text } => {
-            activity("model", text);
-            activity_note(text);
+            activity("ctrl", text);
         }
     }
 }
@@ -604,7 +634,11 @@ pub(crate) async fn wait_manual_submit<F: Fn() -> bool>(should_stop: F) -> bool 
 /// 直接报错，不给一条「静默自动交卷」的退化路径。
 #[cfg(not(target_os = "android"))]
 pub(crate) async fn wait_manual_submit<F: Fn() -> bool>(_should_stop: F) -> bool {
-    panic!("桌面端不会出现需要手动提交的题目");
+    crate::diag::log(
+        "overlay",
+        "桌面端没有悬浮窗提交按钮：整卷保留暂存，请在网页里手动提交",
+    );
+    false
 }
 
 /// 启动悬浮窗前台服务（`:core` 进程因此被拉起，并在 `onCreate` 里启动 Rust core）

@@ -143,10 +143,8 @@ mod desktop {
             return Ok(key);
         }
 
-        let dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| AppError::Store(format!("取应用数据目录失败: {e}")))?;
+        // 设备私钥是设备级的，归共享区
+        let dir = crate::paths::shared()?;
         let path: PathBuf = dir.join(KEY_FILE);
 
         let private = match crate::secret::open_with(&path, Some(KEY_AAD))? {

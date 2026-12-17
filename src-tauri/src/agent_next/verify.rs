@@ -111,7 +111,7 @@ fn has_code_shots(task_dir: &Path) -> bool {
 
 /// docx 里实际嵌入的图片数量（`word/media/*`）
 ///
-/// 数产物个数是错的：`run_python` 的图是中间产物，真正要确认的是它有没有被写进文档。
+/// 数产物个数是错的：脚本 savefig 的图是中间产物，真正要确认的是它有没有被写进文档。
 fn docx_media_count(path: &Path) -> usize {
     let Ok(file) = std::fs::File::open(path) else {
         return 0;

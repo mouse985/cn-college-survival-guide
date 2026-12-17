@@ -1,0 +1,16 @@
+pub mod apply_patch;
+pub mod code_shot;
+pub mod list_files;
+pub mod markdown_to_docx;
+pub mod read_file;
+pub mod render_html_png;
+pub mod shell;
+pub mod update_plan;
+pub mod web_click;
+pub mod web_fetch;
+pub mod web_grab;
+pub mod web_open;
+pub mod web_read;
+pub mod web_search;
+pub mod web_type;
+pub mod web_wait;

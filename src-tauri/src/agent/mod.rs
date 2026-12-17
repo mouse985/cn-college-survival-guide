@@ -24,7 +24,7 @@ pub mod web;
 
 pub use ask::Ask;
 pub use batch::{BatchAnswer, BatchItem};
-pub use classify::{Judge, classify};
+pub use classify::Judge;
 pub use question::{Deliverable, QuestionKind};
 pub use tools::{Artifact, ArtifactKind, ToolBox, ToolOutcome};
 
@@ -264,9 +264,11 @@ impl AgentAnswer {
 }
 
 pub struct AnswerAgent {
-    /// 客观题专用：一次补全 + 审题复核仍走原有链路
-    solver: DeepSeekSolver,
-    /// 主观题新一代循环的模型层与工具层（与 solver 同一份配置构造）
+    /// 主控角色模型：审题 / 指挥官 / 整卷抽取 / 拼 content 等主控判断点
+    control_solver: DeepSeekSolver,
+    /// 做题角色模型：客观题一次补全、复核与主观题工具循环
+    worker_solver: DeepSeekSolver,
+    /// 主观题新一代循环的模型层与工具层（由做题角色模型构造）
     next_solver: crate::agent_next::solver::RealSolver,
     next_tools: crate::agent_next::tooling::RealToolHost,
     /// 六个作答作用域各自的深度思考档位
@@ -277,30 +279,33 @@ pub struct AnswerAgent {
 
 impl AnswerAgent {
     pub(crate) fn new(
-        solver: DeepSeekSolver,
+        control_solver: DeepSeekSolver,
+        worker_solver: DeepSeekSolver,
         student: StudentProfile,
         scopes: crate::ai_store::ThinkingScopes,
+        solver_toggles: Option<Vec<String>>,
     ) -> Self {
         Self {
             next_solver: crate::agent_next::solver::RealSolver::from_inner(
-                solver.clone(),
+                worker_solver.clone(),
                 scopes.review,
             ),
-            next_tools: crate::agent_next::tooling::RealToolHost::new(),
-            solver,
+            next_tools: crate::agent_next::tooling::RealToolHost::new(solver_toggles),
+            control_solver,
+            worker_solver,
             scopes,
             student,
         }
     }
 
-    /// 客观题拼 content、审题与归一化还要用同一个 solver
+    /// 主控判断点使用主控角色模型
     pub(crate) fn solver(&self) -> &DeepSeekSolver {
-        &self.solver
+        &self.control_solver
     }
 
-    /// 审题：按「审题」作用域的档位判断交付形态
-    pub async fn judge(&self, content: &Value) -> Result<Judge> {
-        classify(self.solver(), content, self.scopes.classify).await
+    /// 当前做题模型名（快照 / 展示用）
+    pub(crate) fn answer_model(&self) -> &str {
+        &self.worker_solver.model
     }
 
     /// 客观题批量作答：一次补全拿回一批答案
@@ -322,8 +327,9 @@ impl AnswerAgent {
             };
             crate::study_overlay::activity_stream(slot, text);
         };
+        let batch_t0 = crate::diag::now_ms();
         let raw = self
-            .solver
+            .worker_solver
             .complete_short_stream(
                 batch::BATCH_SYSTEM,
                 &user,
@@ -332,8 +338,15 @@ impl AnswerAgent {
                 &mut on_delta,
             )
             .await?;
-        drop(on_delta);
         crate::study_overlay::activity_stream_end("model", "");
+        crate::diag::log(
+            "solver",
+            &format!(
+                "[lat] 客观题批 {}题 {}ms",
+                items.len(),
+                crate::diag::now_ms() - batch_t0
+            ),
+        );
         batch::parse(&raw, items)
     }
 
@@ -347,6 +360,7 @@ impl AnswerAgent {
         task_dir: &Path,
         sink: &dyn crate::agent_next::progress::ProgressSink,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        supervisor: Option<&crate::agent_next::supervisor::ControlSupervisor<'_>>,
     ) -> Result<AgentAnswer> {
         match ask {
             Ask::Subjective {
@@ -369,6 +383,7 @@ impl AnswerAgent {
                     &qid,
                     sink,
                     cancel,
+                    supervisor,
                 )
                 .await
             }
@@ -399,12 +414,16 @@ impl AnswerAgent {
                     };
                     crate::study_overlay::activity_stream(slot, text);
                 };
+                let objective_t0 = crate::diag::now_ms();
                 let text = self
-                    .solver
+                    .worker_solver
                     .complete_stream_with(content, level, &mut on_delta)
                     .await?;
-                drop(on_delta);
-                crate::study_overlay::activity_stream_end("model", "");
+                        crate::study_overlay::activity_stream_end("model", "");
+                crate::diag::log(
+                    "solver",
+                    &format!("[lat] 客观题 单题 {}ms", crate::diag::now_ms() - objective_t0),
+                );
                 // 防御性清洗：客观题链路现在是 thinking.type=disabled，模型不产
                 // <think>，推理走独立字段 reasoning_content（parse_turn 已 remove）。
                 // 但中转把推理拼回 content、或将来到手开启思考，都会让推理原文
@@ -419,7 +438,7 @@ impl AnswerAgent {
                 if crate::api::work::extract_envelope(&text).is_none() {
                     let sample: String = text.chars().take(120).collect();
                     crate::diag::log(
-                        "answer",
+                        "solver",
                         &format!("answer.envelope.miss 客观题输出未带 <answer> 信封，已退回全文判定：{sample}"),
                     );
                 }
@@ -462,7 +481,7 @@ impl AnswerAgent {
 
         let query = crate::agent::web::search_query(&content_text(&content));
         if query.trim().is_empty() {
-            crate::diag::log("answer", "answer.rechecked 跳过：题面没有可检索的文字");
+            crate::diag::log("solver", "answer.rechecked 跳过：题面没有可检索的文字");
             return Ok(rechecked_answer(&hint));
         }
         let hits = match crate::agent::web::channel()
@@ -472,13 +491,13 @@ impl AnswerAgent {
             Ok(hits) => hits,
             Err(e) => {
                 // 网络/白名单/解析都可能失败，这里只要一个结论：没资料就照初答交
-                crate::diag::log("answer", &format!("answer.rechecked 跳过：检索失败 {e}"));
+                crate::diag::log("solver", &format!("answer.rechecked 跳过：检索失败 {e}"));
                 return Ok(rechecked_answer(&hint));
             }
         };
         if hits.is_empty() {
             crate::diag::log(
-                "answer",
+                "solver",
                 &format!("answer.rechecked 跳过：检索无结果 query={query}"),
             );
             return Ok(rechecked_answer(&hint));
@@ -521,22 +540,26 @@ impl AnswerAgent {
             };
             crate::study_overlay::activity_stream(slot, text);
         };
+        let recheck_t0 = crate::diag::now_ms();
         let raw = match self
-            .solver
+            .worker_solver
             .complete_stream_with(recheck_payload(content, instruction), level, &mut on_delta)
             .await
         {
             Ok(raw) => raw,
             Err(e) => {
-                crate::diag::log("answer", &format!("answer.rechecked 跳过：复核请求失败 {e}"));
+                crate::diag::log("solver", &format!("answer.rechecked 跳过：复核请求失败 {e}"));
                 return Ok(rechecked_answer(&hint));
             }
         };
-        drop(on_delta);
+        crate::diag::log(
+            "solver",
+            &format!("[lat] 客观题复核 {}ms", crate::diag::now_ms() - recheck_t0),
+        );
         crate::study_overlay::activity_stream_end("model", "");
         let (final_answer, changed) = resolve_recheck(&sanitize_model_text(&raw), &hint);
         crate::diag::log(
-            "answer",
+            "solver",
             &format!(
                 "answer.rechecked hint={hint} final={final_answer} changed={changed} query={query}"
             ),
@@ -577,6 +600,7 @@ impl AnswerAgent {
             task_dir,
             &qid,
             &OverlaySink,
+            None,
             None,
         )
         .await
@@ -641,6 +665,44 @@ pub(crate) fn sanitize_model_text(text: &str) -> String {
     }
     let cleaned = strip_protocol_markup(&cleaned);
     unwrap_answer_fence(&cleaned).trim().to_string()
+}
+
+/// 纯文本形态的清洗：在 [`sanitize_model_text`] 之上剥掉 Markdown 结构符号
+///
+/// 简答题正文要贴进答题框，AI 检测对 `**加粗**`、行首 `- 列表`、`### 标题`
+/// 这些排版痕迹极其敏感——真人学生答题是纯文字。只剥符号不改内容；
+/// 编程题（源码正文）绝不能用这条，行首 `#` 是注释。
+pub(crate) fn plain_model_text(text: &str) -> String {
+    strip_markdown_structure(&sanitize_model_text(text))
+}
+
+/// 剥掉 Markdown 结构符号：行内加粗/行内代码、行首标题与无序列表符
+fn strip_markdown_structure(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        // 行首标题：# / ## / ### …（后面必须跟空白才算标题）
+        let mut rest = trimmed;
+        while let Some(stripped) = rest.strip_prefix('#') {
+            rest = stripped;
+        }
+        if rest.len() != trimmed.len() && rest.starts_with(' ') {
+            rest = rest.trim_start();
+        } else {
+            rest = trimmed;
+        }
+        // 行首无序列表符：- / * / + 后跟空白
+        let rest = if matches!(rest.chars().next(), Some('-') | Some('*') | Some('+'))
+            && rest[1..].starts_with(' ')
+        {
+            rest[1..].trim_start()
+        } else {
+            rest
+        };
+        out.push_str(&rest.replace("**", "").replace("__", "").replace('`', ""));
+        out.push('\n');
+    }
+    out.trim_end_matches('\n').to_string()
 }
 
 /// 删掉某一种思考标签包起来的整段内容；标签名要精确匹配（`<thinking>` 不算）
@@ -734,8 +796,8 @@ fn unwrap_answer_fence(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentAnswer, Deliverable, content_text, recheck_payload, resolve_recheck,
-        sanitize_model_text, strip_protocol_markup, thinking_for_question,
+        AgentAnswer, Deliverable, content_text, plain_model_text, recheck_payload,
+        resolve_recheck, sanitize_model_text, strip_protocol_markup, thinking_for_question,
     };
     use crate::ai_store::ThinkingLevel;
     use serde_json::{Value, json};
@@ -779,6 +841,23 @@ mod tests {
         assert_eq!(strip_protocol_markup("结论 A<|DSML| invoke>"), "结论 A");
         // 没有标记时原样返回
         assert_eq!(strip_protocol_markup("干净正文"), "干净正文");
+    }
+
+    /// 纯文本形态清洗：Markdown 结构符号剥成自然段，内容不变
+    #[test]
+    fn plain_text_strips_markdown_structure() {
+        // 加粗、行首列表符、标题都剥掉；有序编号「1.」保留（真人也这么分点）
+        let raw = "**输出形式不同：**分类输出概率向量\n### 定义\n- 检测输出边界框\n1. 先定位再分类\n普通句子保留。";
+        let cleaned = plain_model_text(raw);
+        assert!(cleaned.contains("输出形式不同：分类输出概率向量"));
+        assert!(cleaned.contains("定义"));
+        assert!(cleaned.contains("检测输出边界框"));
+        assert!(cleaned.contains("1. 先定位再分类"));
+        assert!(!cleaned.contains("**"));
+        assert!(!cleaned.contains("###"));
+        assert!(!cleaned.contains("\n- "));
+        // 单星（乘号）不是标记，原样保留
+        assert!(plain_model_text("单星 * 乘号保留").contains('*'));
     }
 
     /// 客观题出口的清洗：思考块、未闭合思考块、答案围栏
@@ -936,17 +1015,20 @@ mod tests {
 static SHARED_AGENT: OnceLock<Mutex<Option<(String, Arc<AnswerAgent>)>>> = OnceLock::new();
 
 pub fn shared(cfg: &AiConfig) -> Result<Arc<AnswerAgent>> {
-    // 学生信息也要进指纹：它直接改系统提示，不重建就会继续用旧规则
+    // 两个角色模型、学生信息、思考档位、工具开关都进指纹：任一变化都重建
     let fingerprint = format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{:?}",
-        cfg.base_url.trim_end_matches('/'),
-        cfg.model,
-        cfg.api_key,
+        "control={}|{}|{}\nworker={}|{}|{}\n{}\n{}\n{}\n{:?}\n{:?}",
+        cfg.solver_control.base_url.trim_end_matches('/'),
+        cfg.solver_control.model_id,
+        cfg.solver_control.api_key,
+        cfg.solver_worker.base_url.trim_end_matches('/'),
+        cfg.solver_worker.model_id,
+        cfg.solver_worker.api_key,
         cfg.student.name.trim(),
         cfg.student.student_id.trim(),
         cfg.student.class_name.trim(),
-        // 深度思考档位直接改请求体：换档后必须重建，否则一直在用旧档位
-        cfg.thinking_scopes
+        cfg.thinking_scopes,
+        cfg.tool_toggles.solver,
     );
     let cache = SHARED_AGENT.get_or_init(|| Mutex::new(None));
     let mut guard = cache.lock().unwrap();
@@ -955,11 +1037,14 @@ pub fn shared(cfg: &AiConfig) -> Result<Arc<AnswerAgent>> {
             return Ok(agent.clone());
         }
     }
-    let solver = DeepSeekSolver::new(cfg)?;
+    let control_solver = DeepSeekSolver::new(&cfg.solver_control, cfg.thinking_scopes)?;
+    let worker_solver = DeepSeekSolver::new(&cfg.solver_worker, cfg.thinking_scopes)?;
     let agent = Arc::new(AnswerAgent::new(
-        solver,
+        control_solver,
+        worker_solver,
         cfg.student.clone(),
         cfg.thinking_scopes,
+        cfg.tool_toggles.solver.clone(),
     ));
     *guard = Some((fingerprint, agent.clone()));
     Ok(agent)

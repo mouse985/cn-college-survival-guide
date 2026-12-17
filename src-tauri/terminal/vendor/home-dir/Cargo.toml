@@ -1,0 +1,16 @@
+# [qingqian] vendored from codex-rs/utils/home-dir
+[package]
+edition = "2024"
+name = "codex-utils-home-dir"
+version = "0.1.0"
+
+[dependencies]
+codex-utils-absolute-path = { path = "../absolute-path" }
+dirs = "6"
+
+[dev-dependencies]
+pretty_assertions = "1.4.1"
+tempfile = "3.23.0"
+
+[lib]
+doctest = false

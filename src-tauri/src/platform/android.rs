@@ -38,20 +38,36 @@ fn boost_script() -> String {
 }
 
 impl PlatformWeb {
-    /// 安卓端没有独立的浏览器窗口，登录态由宿主 App 持有，这里退化成普通浏览
-    pub(super) fn browser_authed(&self, url: &str, _cookies: &str, account: &str) -> Result<()> {
-        self.browser(url, account)
+    /// 安卓端没有多标签浏览器，考试直达的「按标签轮询页面」无处落地
+    pub(super) fn browser_authed(
+        &self,
+        _url: &str,
+        _cookies: &str,
+        _account: &str,
+        _platform: crate::models::Platform,
+    ) -> Result<String> {
+        Err(AppError::Platform(
+            "考试直达依赖桌面端内置浏览器的标签，手机端请直接用学习通 App".into(),
+        ))
     }
 
-    pub(super) fn login(&self, url: &str) -> Result<String> {
+    pub(super) fn login(&self, url: &str) -> Result<(String, std::collections::BTreeMap<String, String>)> {
         let ret = self
             .0
             .run_mobile_plugin::<serde_json::Value>("login", serde_json::json!({ "url": url }))
             .map_err(|e| AppError::Platform(e.to_string()))?;
-        ret.get("cookies")
+        let cookies = ret
+            .get("cookies")
             .and_then(|v| v.as_str())
             .map(str::to_string)
-            .ok_or_else(|| AppError::Platform("网页登录未取到登录信息".into()))
+            .ok_or_else(|| AppError::Platform("网页登录未取到登录信息".into()))?;
+        // 安卓端由 Kotlin 侧持有页面存储，本地先给空快照
+        Ok((cookies, std::collections::BTreeMap::new()))
+    }
+
+    /// 安卓端的登录态由原生 Activity 体系持有，登录身份无需在 Rust 侧搬目录
+    pub(super) fn adopt_login_profile(&self, _uid: &str) -> Result<()> {
+        Ok(())
     }
 
     pub(super) fn browse(&self, url: &str, account: &str) -> Result<()> {
@@ -91,7 +107,14 @@ impl PlatformWeb {
         self.browse(target, account)
     }
 
-    pub(super) fn cert(&self, url: &str, cookies: &str, token: &str, account: &str) -> Result<()> {
+    pub(super) fn cert(
+        &self,
+        url: &str,
+        cookies: &str,
+        token: &str,
+        account: &str,
+        _platform: crate::models::Platform,
+    ) -> Result<()> {
         // 认证页是人脸核验的主战场：把替身脚本一起交给原生 Activity，
         // 由它在 document-start 注入（安卓端此前完全没有这一步，
         // facecam.rs 整段只编在 Windows 上，所以安卓端人脸一直走真摄像头）
@@ -105,7 +128,13 @@ impl PlatformWeb {
         Ok(())
     }
 
-    pub(super) fn captcha(&self, url: &str, cookies: &str) -> Result<String> {
+    pub(super) fn captcha(
+        &self,
+        url: &str,
+        cookies: &str,
+        _platform: crate::models::Platform,
+        _account: &str,
+    ) -> Result<String> {
         let ret = self
             .0
             .run_mobile_plugin::<serde_json::Value>(
