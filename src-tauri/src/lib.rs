@@ -48,7 +48,7 @@ mod cmd_survey;
 mod cmd_terminal;
 mod cmd_tools;
 mod cmd_work;
-mod cmd_xiaoyuan;
+// mod cmd_xiaoyuan;
 /// 刷课核心：跑在 Android 的 `:core` 独立进程里，靠 JNI 启动、靠文件与主进程通信
 mod core;
 mod diag;
@@ -68,8 +68,8 @@ mod interview;
 mod interview_agent;
 mod models;
 mod monitor;
-/// 禁网工具：对指定 exe 加 Windows 防火墙 block 规则（仅影响该程序，支持热开关）
-mod netblock;
+// 禁网工具：对指定 exe 加 Windows 防火墙 block 规则（仅影响该程序，支持热开关）
+// mod netblock;
 /// 通用站点探针（第一期只读）：能力快照 + 题块反推
 pub mod site_generic;
 /// 统一页面识别：没有站点规则，只有 DOM 结构
@@ -79,6 +79,8 @@ mod params;
 /// 数据目录总表：所有落盘路径只从这里取，禁止各模块自己拼
 mod paths;
 mod platform;
+#[cfg(windows)]
+mod webview_identity;
 mod queue;
 mod queue_store;
 /// 科研助手（第三大智能体）：文献检索·引文·筛选·本地 RAG，与答题/面试助手完全隔离
@@ -89,8 +91,8 @@ mod quiz_queue;
 /// 安卓文件桥：系统文件选择器与保存到公共下载目录（Kotlin FileBridgePlugin）；
 /// 桌面端为空实现
 mod android_files;
-/// 安卓校园手写稿数据目录：APK assets 里的数据包首次解压到私有目录；桌面端为空实现
-mod xiaoyuan_android;
+// 安卓校园手写稿数据目录：APK assets 里的数据包首次解压到私有目录；桌面端为空实现
+// mod xiaoyuan_android;
 /// 宿主判定（桌面 / 安卓）：只回答「这是哪类设备」，不承载执行逻辑
 mod host;
 mod runtime_policy;
@@ -100,8 +102,11 @@ mod sign_notify;
 mod state;
 mod store;
 mod study_overlay;
-/// 系统级定位能力探测、UAC 提权通道与退出清理框架
-pub mod system_location;
+// 系统级定位能力探测、UAC 提权通道与退出清理框架
+// pub mod system_location;
+// 仅禁网工具和桌面系统定位使用。
+// #[cfg(windows)]
+// mod windows_privilege;
 mod survey_queue;
 mod tasks_gc;
 /// 工具基建（python_runner / markdown_to_docx / code_shot / 校验）：智能体工具面与
@@ -270,8 +275,8 @@ pub fn run() {
         .plugin(attest::init())
         .plugin(integrity::init())
         .plugin(update::init())
-        .plugin(android_files::init())
-        .plugin(xiaoyuan_android::init());
+        .plugin(android_files::init());
+    // let builder = builder.plugin(xiaoyuan_android::init());
     // 桌面端的系统通知由官方通知插件承担；安卓端仍走 Kotlin SignNotifyPlugin
     #[cfg(not(target_os = "android"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
@@ -346,7 +351,7 @@ pub fn run() {
             app.manage(research::config::ResearchStore::new());
             app.manage(research::Runtime::new());
             // 系统级定位会话：现在只搭退出清理框架，真正开始覆盖后由它收口
-            app.manage(system_location::SystemLocationState::default());
+            // app.manage(system_location::SystemLocationState::default());
             // 签到监控只保留博思（没有推送通道）：教学时段 30s、夜间 90s。
             // 学习通已改为 IM 推送 + 进入课程扫一次 + 手动扫描，不再后台轮询。
             // 守护模式不跑任何任务队列，监控与 core 都不启动。
@@ -503,6 +508,7 @@ pub fn run() {
             desktop_tray::hide_to_tray,
             watch_overlay::watch_tasks_running,
             watch_overlay::watch_overlay_close,
+            /* 停用，保留原实现。
             cmd_xiaoyuan::xiaoyuan_parse,
             cmd_xiaoyuan::xiaoyuan_pick_document,
             cmd_xiaoyuan::xiaoyuan_page_image,
@@ -510,6 +516,7 @@ pub fn run() {
             cmd_xiaoyuan::xiaoyuan_convert,
             cmd_xiaoyuan::xiaoyuan_save_pdf,
             cmd_xiaoyuan::xiaoyuan_set_orientation,
+            */
             external_link::open_external_link,
             permissions::permission_snapshot,
             permissions::permission_request,
@@ -563,8 +570,11 @@ pub fn run() {
             cmd_location::pause_campus_run,
             cmd_location::resume_campus_run,
             cmd_location::campus_run_status,
+            /* 停用，保留原实现。
             system_location::system_location_probe,
             system_location::system_location_elevate_probe,
+            */
+            /* 禁网工具停用，保留原命令列表。
             netblock::netblock_status,
             netblock::netblock_pick_exe,
             netblock::netblock_list_processes,
@@ -574,6 +584,7 @@ pub fn run() {
             netblock::netblock_toggle,
             netblock::netblock_remove,
             netblock::netblock_relaunch_elevated,
+            */
             cmd_sign::list_sign_notices,
             cmd_sign::list_account_issues,
             cmd_sign::take_pending_sign_notice,
@@ -663,17 +674,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    // 正常退出（含关闭主窗口）时清理自己拥有的系统级定位会话。
-    // 崩溃/强杀不会走到这里；等真正接入 SetOverridePosition 时，
-    // 必须再加独立清理进程，不能只依赖这个钩子。
-    app.run(move |app_handle, event| {
+    app.run(move |_app_handle, event| {
         match &event {
+            /* 停用，保留原实现。
+            // 正常退出（含关闭主窗口）时清理自己拥有的系统级定位会话。
+            // 崩溃/强杀不会走到这里；等真正接入 SetOverridePosition 时，
+            // 必须再加独立清理进程，不能只依赖这个钩子。
             tauri::RunEvent::Exit => {
                 use tauri::Manager;
-                if let Some(state) = app_handle.try_state::<system_location::SystemLocationState>() {
+                if let Some(state) = _app_handle.try_state::<system_location::SystemLocationState>() {
                     state.shutdown();
                 }
             }
+            */
             // 守护模式：最后一个窗口关了也继续活着——CDP 与标签管理服务保持
             // 在线等 AI 下一次冷启动使用；停止走 /api/shutdown 或结束进程。
             tauri::RunEvent::ExitRequested { code, api, .. } if browser_daemon && code.is_none() => {

@@ -1,43 +1,49 @@
-; 青签 · NSIS 安装/卸载钩子
-;
-; 当前版本不再注册任何后台代理或开机任务；这里只负责清理旧版本可能遗留的
-; 远控代理计划任务，避免升级后仍有一个指向已删除功能的常驻进程。
-;
-; 兼容旧安装：任务/标记不存在时命令会失败，忽略即可。
-
 !macro QingqianRemoveLegacyRcTask
+  Push $R9
   nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /End /TN QingqianRcAgent'
+  Pop $R9
   Sleep 600
   nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Delete /TN QingqianRcAgent /F'
+  Pop $R9
   Delete "$APPDATA\${BUNDLEID}\rc_agent_task.txt"
   Delete "$APPDATA\${BUNDLEID}\rc_agent_enabled.txt"
+  Pop $R9
+!macroend
+
+!macro QingqianKillInstDirProcesses
+  Push $R9
+  System::Call 'kernel32::SetEnvironmentVariable(t "QINGQIAN_INSTDIR", t "$INSTDIR")'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$d=$$env:QINGQIAN_INSTDIR+[char]92; $$p=(Get-CimInstance Win32_Process | Where-Object { $$_.ProcessId -eq $$PID }).ParentProcessId; Get-CimInstance Win32_Process | Where-Object { $$_.ProcessId -ne $$PID -and $$_.ProcessId -ne $$p -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d,[System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+  Pop $R9
+  System::Call 'kernel32::SetEnvironmentVariable(t "QINGQIAN_INSTDIR", p 0)'
+  Pop $R9
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro QingqianRemoveLegacyRcTask
+  !insertmacro QingqianKillInstDirProcesses
+  Push $R8
+  StrCpy $R8 0
+  qq_clear_uninstaller:
+    Delete "$INSTDIR\uninstall.exe"
+    IfFileExists "$INSTDIR\uninstall.exe" 0 qq_clear_uninstaller_done
+    IntOp $R8 $R8 + 1
+    IntCmp $R8 10 qq_clear_uninstaller_done
+    Sleep 200
+    Goto qq_clear_uninstaller
+  qq_clear_uninstaller_done:
+  Pop $R8
   !if "${INSTALLMODE}" == "perMachine"
     SetShellVarContext all
   !endif
 !macroend
 
-; 注册浏览器接管环境变量（用户级）：
-; AI 在任意终端读这个变量即可发现青签内置浏览器的 CDP 入口（标签环境 9223），
-; 一台标准 Chromium 浏览器，全部走标准 DevTools 协议；协议见
-; docs/内置浏览器智能体接管.md。写 HKCU\Environment 后广播
-; WM_SETTINGCHANGE，让新开的终端立刻可见。
 !macro QingqianRegisterBrowserEnv
   WriteRegStr HKCU "Environment" "QINGQIAN_CDP" "http://127.0.0.1:9223"
-  ; 广播环境变量变更（HWND_BROADCAST, WM_SETTINGCHANGE, "Environment"）
-  SendMessage 0xFFFF 0x001A 0 "Environment"
+  SendMessage 0xFFFF 0x001A 0 "Environment" /TIMEOUT=2000
   DetailPrint "已注册环境变量 QINGQIAN_CDP（内置浏览器接管入口）"
 !macroend
 
-; 注册为系统级浏览器（与 Edge / 360 / 豆包等同级）：
-; 按 Windows 的 RegisteredApplications + StartMenuInternet 约定写注册表，
-; 之后「设置 → 应用 → 默认应用」里能看到「青签浏览器」，用户可把 http/https
-; 交给它；其他应用点链接时以 `qingqian.exe <url>` 拉起（进程内把链接开进
-; 内置浏览器，已有实例在跑则转发给它开标签）。
-; 全部写 HKCU，不依赖安装模式与提权；Capabilities 让系统把它当浏览器识别。
 !macro QingqianRegisterSystemBrowser
   WriteRegStr HKCU "Software\Clients\StartMenuInternet\Qingqian" "" "青签浏览器"
   WriteRegStr HKCU "Software\Clients\StartMenuInternet\Qingqian\DefaultIcon" "" '"$INSTDIR\qingqian.exe,0"'
@@ -49,7 +55,6 @@
   WriteRegStr HKCU "Software\Clients\StartMenuInternet\Qingqian\Capabilities\URLAssociations" "http" "QingqianURL"
   WriteRegStr HKCU "Software\Clients\StartMenuInternet\Qingqian\Capabilities\URLAssociations" "https" "QingqianURL"
   WriteRegStr HKCU "Software\RegisteredApplications" "青签浏览器" "Software\Clients\StartMenuInternet\Qingqian\Capabilities"
-  ; ProgID：URL 关联真正指向的命令（与 StartMenuInternet 的 command 一致）
   WriteRegStr HKCU "Software\Classes\QingqianURL" "" "URL:青签浏览器"
   WriteRegStr HKCU "Software\Classes\QingqianURL" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\QingqianURL\shell\open\command" "" '"$INSTDIR\qingqian.exe" "%1"'
@@ -59,7 +64,6 @@
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro QingqianRegisterBrowserEnv
   !insertmacro QingqianRegisterSystemBrowser
-  ; MCP 文件夹在仓库根（src-tauri 之外），打包后落在 _up_/MCP：挪到安装根
   IfFileExists "$INSTDIR\_up_\MCP\server.mjs" 0 qingqian_mcp_done
     Rename "$INSTDIR\_up_\MCP" "$INSTDIR\MCP"
     RMDir "$INSTDIR\_up_"
@@ -67,12 +71,11 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro QingqianKillInstDirProcesses
   !insertmacro QingqianRemoveLegacyRcTask
-  ; 环境变量随卸载清理（安装时注册的浏览器接管入口）
   DeleteRegValue HKCU "Environment" "QINGQIAN_CDP"
   DeleteRegValue HKCU "Environment" "QINGQIAN_CTRL"
-  SendMessage 0xFFFF 0x001A 0 "Environment"
-  ; 系统浏览器注册随卸载清理
+  SendMessage 0xFFFF 0x001A 0 "Environment" /TIMEOUT=2000
   DeleteRegKey HKCU "Software\Clients\StartMenuInternet\Qingqian"
   DeleteRegValue HKCU "Software\RegisteredApplications" "青签浏览器"
   DeleteRegKey /ifempty HKCU "Software\Classes\QingqianURL"
@@ -80,17 +83,29 @@
     SetShellVarContext all
   !endif
 
-  ; 科研助手的热安装模块（Lean 4 等第三方工具链，$INSTDIR\mod\）：
-  ; 与「删除本机用户文件」复选项并列的卸载询问——勾选删除用户数据只清 appdata，
-  ; 这里的询问决定是否连 mod 目录一起删（不删则重装后可继续使用，无需重新下载）。
+  Push $R6
+  Push $R7
+  StrCpy $R7 0
+  ${GetOptions} $CMDLINE "_?=" $R6
+  ${IfNot} ${Errors}
+    StrCpy $R7 1
+  ${EndIf}
   ${If} ${FileExists} "$INSTDIR\mod\*.*"
+    IfSilent qingqian_keep_modules
+    ${If} $R7 = 1
+    ${OrIf} $PassiveMode = 1
+    ${OrIf} $UpdateMode = 1
+      Goto qingqian_keep_modules
+    ${EndIf}
     MessageBox MB_YESNO|MB_ICONQUESTION \
       "是否同时删除本软件下载的第三方模块（mod 文件夹，含 Lean 4 工具链，约 300MB）？$\n$\n选择「是」随卸载一起删除；选择「否」保留，重装后可继续使用。" \
       IDYES QingqianDelModules
-    Goto QingqianKeepModules
+    Goto qingqian_keep_modules
     QingqianDelModules:
       RMDir /r "$INSTDIR\mod"
       DetailPrint "已删除第三方模块目录（mod）"
-    QingqianKeepModules:
   ${EndIf}
+  qingqian_keep_modules:
+  Pop $R7
+  Pop $R6
 !macroend

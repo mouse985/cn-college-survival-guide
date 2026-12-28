@@ -1,0 +1,13 @@
+{
+  "tauri.conf.json": [
+    "data/xiaoyuan/*.bin",
+    "../MCP/*"
+  ],
+  "tauri.windows.conf.json": [
+    "resources/python/**/*",
+    "data/xiaoyuan/*.bin",
+    "data/xiaoyuan/ai-strokes.json",
+    "data/xiaoyuan/strokes/**/*",
+    "data/xiaoyuan/skeleton/**/*"
+  ]
+}

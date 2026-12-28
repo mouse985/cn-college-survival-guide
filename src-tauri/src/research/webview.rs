@@ -138,9 +138,41 @@ pub fn navigate(app: &AppHandle, url: &str) -> Result<()> {
     let Some(wv) = win.get_webview(LABEL) else {
         return Err(AppError::Platform("内嵌浏览器尚未挂载".into()));
     };
-    wv.navigate(parsed)
-        .map_err(|e| AppError::Platform(format!("导航失败: {e}")))
+    #[cfg(target_os = "windows")]
+    {
+        // 本命令跑在主线程，不能在这里直接 with_webview（会等自己而死锁）。
+        // 交给独立线程：先装桌面 Edge 身份（UA-CH 桌面品牌 + 隐藏 chrome.webview），
+        // 成功或降级后再导航。串行锁保证用户快速连点地址栏时导航顺序不乱。
+        let worker_wv = wv.clone();
+        let worker_url = parsed;
+        let label = wv.label().to_string();
+        std::thread::Builder::new()
+            .name("q-research-edge".into())
+            .spawn(move || {
+                let _serial = NAV_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = crate::webview_identity::apply_edge_desktop(&worker_wv) {
+                    crate::diag::log(
+                        "web",
+                        &format!("[{label}] 安装桌面 Edge 身份失败，继续以原生环境导航：{e}"),
+                    );
+                }
+                if let Err(e) = worker_wv.navigate(worker_url) {
+                    crate::diag::log("web", &format!("[{label}] 打开网页失败：{e}"));
+                }
+            })
+            .map_err(|e| AppError::Platform(format!("调度内嵌浏览器导航失败: {e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        wv.navigate(parsed)
+            .map_err(|e| AppError::Platform(format!("导航失败: {e}")))
+    }
 }
+
+/// 科研内嵌浏览器的导航串行锁：每个导航线程按序完成「装身份 → 导航」。
+#[cfg(target_os = "windows")]
+static NAV_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn back(app: &AppHandle) -> Result<()> {
     eval_js(app, "history.back()")

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isAndroidClient } from "../api";
 import {
-  isAndroidClient,
   netblockAdd,
   netblockListInstalled,
   netblockListProcesses,
@@ -10,14 +10,15 @@ import {
   netblockRules,
   netblockStatus,
   netblockToggle,
-} from "../api";
+} from "./netblockApi";
 import { confirmDialog } from "../dialog";
 import type {
   NetBlockApp,
   NetBlockEntry,
   NetBlockProcess,
   NetBlockStatus,
-} from "../types";
+} from "./netblockApi";
+import "./netblock.css";
 
 interface Props {
   onBack: () => void;

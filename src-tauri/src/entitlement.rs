@@ -67,13 +67,13 @@ pub enum Feature {
     RencaiyaHomework,
     /// 远程面试助手
     Interview,
-    /// 校园撰写（文档转手写稿）
-    XiaoyuanWrite,
+    // 校园撰写（文档转手写稿）
+    // XiaoyuanWrite,
 }
 
 impl Feature {
     /// 全部功能点，顺序即界面展示顺序
-    pub const ALL: [Feature; 8] = [
+    pub const ALL: [Feature; 7] = [
         Feature::Study,
         Feature::Answer,
         Feature::CampusRun,
@@ -81,7 +81,7 @@ impl Feature {
         Feature::RencaiyaSignCode,
         Feature::RencaiyaHomework,
         Feature::Interview,
-        Feature::XiaoyuanWrite,
+        // Feature::XiaoyuanWrite,
     ];
 
     pub fn key(self) -> &'static str {
@@ -93,7 +93,7 @@ impl Feature {
             Feature::RencaiyaSignCode => "rencaiya_sign_code",
             Feature::RencaiyaHomework => "rencaiya_homework",
             Feature::Interview => "interview",
-            Feature::XiaoyuanWrite => "xiaoyuan_write",
+            // Feature::XiaoyuanWrite => "xiaoyuan_write",
         }
     }
 
@@ -106,7 +106,7 @@ impl Feature {
             Feature::RencaiyaSignCode => "人才呀取码",
             Feature::RencaiyaHomework => "人才呀作业答题",
             Feature::Interview => "远程面试助手",
-            Feature::XiaoyuanWrite => "校园撰写",
+            // Feature::XiaoyuanWrite => "校园撰写",
         }
     }
 }

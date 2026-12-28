@@ -23,9 +23,10 @@ import ResearchAssistant from "./views/ResearchAssistant";
 import PyPackages from "./views/PyPackages";
 import TerminalPage from "./views/Terminal";
 import SignDesk from "./views/SignDesk";
-import SystemLocation from "./views/SystemLocation";
-import NetBlock from "./views/NetBlock";
-import XiaoyuanWrite from "./views/XiaoyuanWrite";
+// 停用的页面不导入，避免视图和专用样式进入前端产物。
+// import SystemLocation from "./views/SystemLocation";
+// import NetBlock from "./views/NetBlock";
+// import XiaoyuanWrite from "./views/XiaoyuanWrite";
 import AdGuard from "./views/AdGuard";
 
 import InterviewAssistant from "./views/InterviewAssistant";
@@ -48,10 +49,10 @@ type HomeRoute =
   | { name: "agent-research-settings" }
   | { name: "py-packages" }
   | { name: "terminal" }
-  | { name: "system-location" }
-  | { name: "netblock" }
+  // | { name: "system-location" }
+  // | { name: "netblock" }
   | { name: "ad-guard" }
-  | { name: "xiaoyuan-write" }
+  // | { name: "xiaoyuan-write" }
   | { name: "interview" }
   | { name: "accounts"; platform: Platform }
   | { name: "account"; platform: Platform; account: AccountInfo };
@@ -213,8 +214,8 @@ export default function App() {
       if (
         s.route.name === "campus-run" ||
         s.route.name === "agents" ||
-        s.route.name === "ad-guard" ||
-        s.route.name === "xiaoyuan-write"
+        s.route.name === "ad-guard"
+        // || s.route.name === "xiaoyuan-write"
       ) {
         setRoute({ name: "platforms" });
         return;
@@ -311,14 +312,14 @@ export default function App() {
         return <PyPackages onBack={() => setRoute({ name: "platforms" })} />;
       case "terminal":
         return <TerminalPage onBack={() => setRoute({ name: "platforms" })} />;
-      case "system-location":
-        return <SystemLocation onBack={() => setRoute({ name: "platforms" })} />;
-      case "netblock":
-        return <NetBlock onBack={() => setRoute({ name: "platforms" })} />;
+      // case "system-location":
+      //   return <SystemLocation onBack={() => setRoute({ name: "platforms" })} />;
+      // case "netblock":
+      //   return <NetBlock onBack={() => setRoute({ name: "platforms" })} />;
       case "ad-guard":
         return <AdGuard onBack={() => setRoute({ name: "platforms" })} />;
-      case "xiaoyuan-write":
-        return <XiaoyuanWrite onBack={() => setRoute({ name: "platforms" })} />;
+      // case "xiaoyuan-write":
+      //   return <XiaoyuanWrite onBack={() => setRoute({ name: "platforms" })} />;
       case "interview":
         return (
           <InterviewAssistant
@@ -378,22 +379,22 @@ export default function App() {
               setTab("home");
               setRoute({ name: "agents" });
             }}
-            onSystemLocation={() => {
+            /* onSystemLocation={() => {
               setTab("home");
               setRoute({ name: "system-location" });
-            }}
-            onNetBlock={() => {
+            }} */
+            /* onNetBlock={() => {
               setTab("home");
               setRoute({ name: "netblock" });
-            }}
+            }} */
             onAdGuard={() => {
               setTab("home");
               setRoute({ name: "ad-guard" });
             }}
-            onXiaoyuanWrite={() => {
+            /* onXiaoyuanWrite={() => {
               setTab("home");
               setRoute({ name: "xiaoyuan-write" });
-            }}
+            }} */
             onResearch={() => {
               setTab("home");
               setRoute({ name: "agent-research" });

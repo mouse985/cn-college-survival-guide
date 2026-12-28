@@ -1,5 +1,6 @@
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     id("com.android.application")
@@ -122,6 +123,12 @@ android {
 // 安卓不提供代码执行：Chaquopy 运行时已退役（PyRuntime.kt 已删除），
 // 需要跑代码的题在审题「能否手机完成」位被跳过，:agent 只留 docx/渲染。
 
+// 保留校园撰写插件源码，所有构建变体均跳过它。
+tasks.withType<KotlinCompile>().configureEach {
+    exclude("**/XiaoyuanPlugin.kt")
+}
+
+/* 停用，保留原实现。
 // 校园撰写（手写稿）运行期数据：只打 bin 字库。
 // strokes/、skeleton/、ai-strokes.json 等明文数据库只用于生成 bin，
 // 运行期不读，也绝不进入安装包。
@@ -143,6 +150,7 @@ tasks.named("preBuild") { dependsOn(zipXiaoyuanData) }
 // 资产合并任务必须显式依赖打包任务。
 tasks.matching { it.name.endsWith("Assets") }.configureEach { dependsOn(zipXiaoyuanData) }
 
+*/
 kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_1_8

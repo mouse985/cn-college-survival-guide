@@ -226,11 +226,13 @@ pub fn exports_dir(kind: &str) -> Result<PathBuf> {
     ensure(cache_root()?.join("exports").join(kind))
 }
 
+/* 停用，保留原实现。
 /// 小苑（数学/手写稿）缓存，与账号无关
 pub fn xiaoyuan_cache() -> Result<PathBuf> {
     ensure(cache_root()?.join("xiaoyuan"))
 }
 
+*/
 /// 把整个目录搬到新位置，跨盘也能用（复制后删源）。
 ///
 /// 账号目录在数据盘、webview 登录身份在缓存盘，两者可能不同盘，`rename` 会报

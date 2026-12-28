@@ -34,7 +34,9 @@ pub fn rencaiya_login_url_to(to: &str) -> String {
     url.to_string()
 }
 
-pub const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// 桌面 Edge 的 reduced UA（与 `webview_identity` 的 CDP 覆盖保持一致）。
+/// 具体身份安装见 `crate::webview_identity::apply_edge_desktop`。
+pub const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
 
 /// 多标签浏览器默认身份环境（accounts/<id>/browser）的 CDP 调试端口，
 /// 外部 AI 的唯一入口（协议见 docs/内置浏览器智能体接管.md）。

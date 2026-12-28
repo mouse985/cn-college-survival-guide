@@ -13,7 +13,7 @@
 //!   `netblock_relaunch_elevated` 一键提权重启（避免每次操作弹 UAC）。
 //!
 //! 平台边界：仅 Windows 桌面端有实际实现；其它平台所有命令返回明确错误
-//! （与 `system_location` 同款 `#[cfg]` 写法，命令本身全平台编译注册）。
+//! （命令本身全平台编译注册）。
 
 use crate::error::{AppError, Result};
 use serde::{Deserialize, Serialize};
@@ -133,7 +133,7 @@ fn rule_names(id: &str) -> (String, String) {
 
 #[cfg(windows)]
 fn require_elevated() -> Result<()> {
-    if crate::system_location::is_elevated() {
+    if crate::windows_privilege::is_elevated() {
         Ok(())
     } else {
         Err(AppError::NetBlock(
@@ -280,7 +280,7 @@ pub async fn netblock_status() -> Result<NetBlockStatus> {
     tauri::async_runtime::spawn_blocking(|| NetBlockStatus {
         platform: std::env::consts::OS.to_string(),
         #[cfg(windows)]
-        elevated: crate::system_location::is_elevated(),
+        elevated: crate::windows_privilege::is_elevated(),
         #[cfg(not(windows))]
         elevated: false,
     })
@@ -333,7 +333,7 @@ pub async fn netblock_rules(app: tauri::AppHandle) -> Result<Vec<NetBlockEntry>>
         let mut list = load_list(&path);
         #[cfg(windows)]
         {
-            if crate::system_location::is_elevated() {
+            if crate::windows_privilege::is_elevated() {
                 for entry in &mut list {
                     let (rin, rout) = rule_names(&entry.id);
                     entry.verified = rule_exists(&rin)? && rule_exists(&rout)?;

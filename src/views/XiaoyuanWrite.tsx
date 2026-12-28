@@ -1,3 +1,4 @@
+import { isAndroidClient } from "../api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   MouseEvent as ReactMouseEvent,
@@ -10,9 +11,8 @@ import type {
   XiaoyuanConvertResult,
   XiaoyuanPageInfo,
   XiaoyuanPageRects,
-} from "../types";
+} from "./xiaoyuanApi";
 import {
-  isAndroidClient,
   xiaoyuanSetOrientation,
   xiaoyuanConvert,
   xiaoyuanSavePdf,
@@ -20,7 +20,7 @@ import {
   xiaoyuanParse,
   xiaoyuanPickDocument,
   xiaoyuanPreviewImage,
-} from "../api";
+} from "./xiaoyuanApi";
 import "./xiaoyuan.css";
 
 interface Props {

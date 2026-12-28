@@ -17,16 +17,16 @@ interface Props {
   onTerminal: () => void;
   /** 智能体列表：答题助手、面试助手各自的配置页入口 */
   onAgentSettings: () => void;
-  /** 系统级定位：LAF 能力探测与提权通道（仅桌面端） */
-  onSystemLocation: () => void;
-  /** 禁网工具：对指定 exe 加防火墙 block 规则（仅 Windows 桌面端） */
-  onNetBlock: () => void;
+  // 系统级定位：LAF 能力探测与提权通道（仅桌面端）
+  // onSystemLocation: () => void;
+  // 禁网工具：对指定 exe 加防火墙 block 规则（仅 Windows 桌面端）
+  // onNetBlock: () => void;
   /** 防广告守卫：无障碍读屏 + 代点跳过（仅安卓端） */
   onAdGuard: () => void;
   /** 远程面试助手：隐藏窗口 + 全穿透悬浮窗（仅 Windows 桌面端） */
   onInterview: () => void;
-  /** 校园撰写：docx → 手写稿 PDF（桌面端走 Word COM，安卓端走纯 Rust 解析） */
-  onXiaoyuanWrite: () => void;
+  // 校园撰写：docx → 手写稿 PDF（桌面端走 Word COM，安卓端走纯 Rust 解析）
+  // onXiaoyuanWrite: () => void;
   /** 科研助手：文献检索 · 引文 · 本地知识库的对话入口 */
   onResearch: () => void;
   onLogout: () => void;
@@ -37,17 +37,17 @@ interface Props {
 /** 首页第一步：选择平台 */
 export default function PlatformPicker({
   user,
-  // onSelect：平台入口前端关闭（改由浏览器地址栏 qq学习通 / qq博思 进入），恢复时还原解构与下方注释块
+  onSelect,
   // onCampusRun：校园跑入口暂时关闭（接口保留），恢复时还原解构与下方注释块
   onBrowser,
   onPackages,
   onTerminal,
   onAgentSettings,
-  onSystemLocation,
-  onNetBlock,
+  // onSystemLocation,
+  // onNetBlock,
   onAdGuard,
   onInterview,
-  onXiaoyuanWrite,
+  // onXiaoyuanWrite,
   onResearch,
   onLogout,
   onHideToTray,
@@ -102,8 +102,6 @@ export default function PlatformPicker({
           <span className="qx-grp-rule" />
         </div>
         <div className="qx-grid3">
-          {/* 学习通、人才呀博思入口前端关闭：改由浏览器地址栏输入 qq学习通 / qq博思 进入。
-              恢复时还原下面两张卡，并恢复上方解构里的 onSelect。
           <PlatformCard
             badge="CX"
             name="学习通"
@@ -118,7 +116,6 @@ export default function PlatformPicker({
             variant="plat"
             onOpen={() => onSelect("rencaiya")}
           />
-          */}
           {!isAndroidClient() && (
             <PlatformCard
               badge="面"
@@ -162,6 +159,7 @@ export default function PlatformPicker({
             variant="tool"
             onOpen={onBrowser}
           />
+          {/* 停用校园撰写、桌面系统定位和禁网工具，保留原卡片供验收后处理。
           <PlatformCard
             badge="写"
             name="校园撰写"
@@ -187,6 +185,7 @@ export default function PlatformPicker({
               onOpen={onNetBlock}
             />
           )}
+          */}
           {hasPackages && (
             <PlatformCard
               badge="包"

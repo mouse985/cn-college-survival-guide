@@ -1,10 +1,10 @@
+import { isAndroidClient } from "../api";
 import { useCallback, useEffect, useState } from "react";
 import {
-  isAndroidClient,
   systemLocationElevateProbe,
   systemLocationProbe,
-} from "../api";
-import type { SystemLocationReport } from "../types";
+} from "./systemLocationApi";
+import type { SystemLocationReport } from "./systemLocationApi";
 
 interface Props {
   onBack: () => void;

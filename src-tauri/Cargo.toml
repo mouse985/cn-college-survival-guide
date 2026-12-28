@@ -79,7 +79,7 @@ calamine = "0.40"
 # 校园手写稿：解析器（docx→页面栅格/行位）+ 转换器（栅格→手写稿）。
 # 桌面端走 Word COM + MuPDF；安卓端在 xiaoyuan 内部切成纯 Rust docx 解析，
 # mupdf 依赖只挂在非安卓目标上，所以这里可以全平台依赖。
-xiaoyuan = { path = "xiaoyuan" }
+# xiaoyuan = { path = "xiaoyuan" }
 
 # Android 桌面端之外的第二个进程（:core）通过 JNI 调进 Rust：
 # Kotlin 侧 `System.loadLibrary("qingqian_lib")` + `external fun`，这里必须直接依赖
@@ -103,20 +103,19 @@ windows = { version = "0.62", features = [
     # 广告拦截要用 WebView2 的 CreateWebResourceResponse，它的第一个参数是
     # COM 的 IStream（可为 None），返回的 URI 也要用 CoTaskMemFree 释放
     "Win32_System_Com",
-    # 系统级定位探测：判断当前进程是否提权（TokenElevation），
-    # 读取 MSIX 包身份（GetCurrentPackageFullName/Path），
-    # 以及读注册表拿 Windows 版本。
-    "Win32_Security",
+    # 面试助手仍使用 GetCurrentThreadId，凭证保护仍使用上面的 Cryptography。
     "Win32_System_Threading",
-    "Win32_Storage_Packaging_Appx",
-    "Win32_System_Registry",
+    # 桌面系统定位、禁网工具均已停用。
+    # "Win32_Security",
+    # "Win32_Storage_Packaging_Appx",
+    # "Win32_System_Registry",
     # 禁网工具：CreateToolhelp32Snapshot 枚举运行中进程
-    "Win32_System_Diagnostics_ToolHelp",
+    # "Win32_System_Diagnostics_ToolHelp",
     # 禁网工具：INetFwPolicy2 写防火墙规则（不走 netsh 命令行，参数无解析歧义）
-    "Win32_NetworkManagement_WindowsFirewall",
+    # "Win32_NetworkManagement_WindowsFirewall",
     # 官方系统级位置覆盖：Windows.Devices.Geolocation.Provider（LAF 受限）
-    "Devices_Geolocation",
-    "Devices_Geolocation_Provider",
+    # "Devices_Geolocation",
+    # "Devices_Geolocation_Provider",
 ] }
 # 远程面试助手的「电脑音频采集」：wasapi 提供系统声音环回（Render 设备用 Capture 方向）
 wasapi = "0.27"
@@ -186,10 +185,9 @@ strip = "debuginfo"
 debug = false
 # opt-level 1：热循环（文档解析/栅格化）进实时预算，同时保住增量编译速度。
 opt-level = 1
-# 与 release 同一个必须二选一的问题：MuPDF 的 MSVC 静态库带 /GL（LTCG），
-# link.exe 见到就重启 LTCG；而 dev 默认开增量编译，增量产物里的 .llvm.*
-# 符号会被 LTCG 判成无法解析（LNK2001 一屏、LNK1120）。这里同样关掉增量。
-incremental = false
+# 已断开手写模块的 MuPDF 静态库，开发构建恢复增量编译。
+# 如重新接入带 /GL 的 MuPDF，需改回 incremental = false 以避免 MSVC 链接冲突。
+incremental = true
 
 [profile.dev.build-override]
 # 构建脚本同样不需要调试信息（mupdf-sys 的 DEBUG 环境变量来自这里）
@@ -244,3 +242,8 @@ members = [
     "terminal/vendor/uds",
     "terminal/vendor/windows-sandbox",
 ]
+
+# Windows 页面身份伪装：vendored wry 把 WebView2 的 postMessage 原生桥提前
+# 绑进 window.ipc 的闭包，页面侧即可删掉 chrome.webview 而不破坏 Tauri IPC。
+[patch.crates-io]
+wry = { path = "vendor/wry" }

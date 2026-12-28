@@ -1,11 +1,7 @@
 {
   "bundle": {
     "resources": [
-      "resources/python/**/*",
-      "data/xiaoyuan/*.bin",
-      "data/xiaoyuan/ai-strokes.json",
-      "data/xiaoyuan/strokes/**/*",
-      "data/xiaoyuan/skeleton/**/*"
+      "resources/python/**/*"
     ]
   }
 }

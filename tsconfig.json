@@ -27,5 +27,14 @@
     }
   },
   "include": ["src"],
+  // 停用页面及其独立接口不参与默认类型检查。恢复时一并接回 App 路由。
+  "exclude": [
+    "src/views/NetBlock.tsx",
+    "src/views/netblockApi.ts",
+    "src/views/SystemLocation.tsx",
+    "src/views/systemLocationApi.ts",
+    "src/views/XiaoyuanWrite.tsx",
+    "src/views/xiaoyuanApi.ts"
+  ],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

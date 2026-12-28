@@ -221,66 +221,6 @@ export interface MockStatus {
   lastError: string | null;
 }
 
-/**
- * 系统级定位能力快照。
- *
- * 官方系统级覆盖 API 属于微软 LAF：只有 MSIX/稀疏包声明 runFullTrust、
- * 且拿到解锁 token 才能用。这里如实返回每一步的状态，不把失败当成功。
- */
-export interface SystemLocationReport {
-  platform: string;
-  windowsVersion: string;
-  build: number;
-  elevated: boolean;
-  packaged: boolean;
-  packageName: string | null;
-  runFullTrust: boolean;
-  packageNote: string | null;
-  lafSupported: boolean;
-  lafUnlocked: boolean;
-  lafFeature: string;
-  lafError: string | null;
-  recommended: string;
-  checkedAt: number;
-}
-
-/** 禁网工具：提权状态（普通权限下只能看清单，不能改规则） */
-export interface NetBlockStatus {
-  platform: string;
-  elevated: boolean;
-}
-
-/** 禁网清单条目：对应 Windows 防火墙里的一对 block 规则（in/out） */
-export interface NetBlockEntry {
-  id: string;
-  name: string;
-  path: string;
-  /** true = 阻断中；false = 已暂停（规则保留，网络已恢复） */
-  enabled: boolean;
-  addedAt: number;
-  /** 提权态下经 netsh 校验规则仍在防火墙里；普通权限下无法读取，为 false */
-  verified: boolean;
-}
-
-/** 运行中进程（同路径多实例已合并） */
-export interface NetBlockProcess {
-  pid: number;
-  name: string;
-  /** 受保护进程读不到路径 → null（此时不能禁网） */
-  path: string | null;
-  /** exe 位于系统目录（%SystemRoot%） */
-  system: boolean;
-  instances: number;
-}
-
-/** 已安装程序（注册表 Uninstall 项解析出的主程序） */
-export interface NetBlockApp {
-  name: string;
-  exe: string | null;
-  location: string;
-  publisher: string | null;
-}
-
 /** 手动选点（GCJ02 坐标 + 逆地理地址），优先级高于教师位置 */
 export interface ManualPoint {
   lat: number;
@@ -1194,43 +1134,6 @@ export interface AnswerPartial {
   question: string;
   /** 已生成的部分回答（空串 = 刚开跑） */
   text: string;
-}
-
-/* ---------- 校园手写稿（与 src-tauri/src/cmd_xiaoyuan.rs 对应） ---------- */
-
-/** 解析产物中的一页：尺寸（pt）与文本行数 */
-export interface XiaoyuanPageInfo {
-  page: number;
-  width_pt: number;
-  height_pt: number;
-  lines: number;
-}
-
-/** 解析产物：bundle 目录 + 源 PDF + 每页信息 */
-export interface XiaoyuanBundle {
-  bundle_dir: string;
-  pdf_path: string;
-  source: string;
-  pages: XiaoyuanPageInfo[];
-}
-
-/** 一页的框选表；rects 为 PDF 点坐标 [x0, y0, x1, y1] */
-export interface XiaoyuanPageRects {
-  page: number;
-  rects: [number, number, number, number][];
-}
-
-/** 转换结果 */
-export interface XiaoyuanConvertResult {
-  output_pdf: string;
-  pages: number;
-  handwritten_lines: number;
-  kept_lines: number;
-  full_document: boolean;
-  /** 无骨架/无匹配笔画而留白的字数（去重） */
-  missing_chars: number;
-  /** 实际叠加的涂改次数 */
-  noise_marks: number;
 }
 
 /** 悬浮窗动作流的一行（来自主控或做题智能体） */

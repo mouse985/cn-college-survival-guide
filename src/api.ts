@@ -45,11 +45,6 @@ import type {
   StudyQueueSnapshot,
   SurveyQueueSnapshot,
   SurveyStatus,
-  SystemLocationReport,
-  NetBlockStatus,
-  NetBlockEntry,
-  NetBlockProcess,
-  NetBlockApp,
   VideoScanSnapshot,
   VideoTask,
   WorkScanEvent,
@@ -69,9 +64,6 @@ import type {
   IaStartRequest,
   IaStatus,
   IaSummary,
-  XiaoyuanBundle,
-  XiaoyuanConvertResult,
-  XiaoyuanPageRects,
   ResearchConfigView,
   ResearchEvent,
   ResearchSessionMeta,
@@ -814,61 +806,6 @@ export function mockLocationStatus(): Promise<MockStatus> {
   return invoke<MockStatus>("mock_location_status");
 }
 
-/** 系统级定位能力探测：MSIX 身份 / runFullTrust / LAF 是否解锁 */
-export function systemLocationProbe(): Promise<SystemLocationReport> {
-  return invoke<SystemLocationReport>("system_location_probe");
-}
-
-/** 以管理员身份重新探测（UAC 提权通道） */
-export function systemLocationElevateProbe(): Promise<SystemLocationReport> {
-  return invoke<SystemLocationReport>("system_location_elevate_probe");
-}
-
-/** 禁网工具：提权状态 */
-export function netblockStatus(): Promise<NetBlockStatus> {
-  return invoke<NetBlockStatus>("netblock_status");
-}
-
-/** 禁网工具：弹系统文件框挑一个 exe */
-export function netblockPickExe(): Promise<string | null> {
-  return invoke<string | null>("netblock_pick_exe");
-}
-
-/** 禁网工具：运行中进程 */
-export function netblockListProcesses(): Promise<NetBlockProcess[]> {
-  return invoke<NetBlockProcess[]>("netblock_list_processes");
-}
-
-/** 禁网工具：已安装程序 */
-export function netblockListInstalled(): Promise<NetBlockApp[]> {
-  return invoke<NetBlockApp[]>("netblock_list_installed");
-}
-
-/** 禁网工具：已禁网清单 */
-export function netblockRules(): Promise<NetBlockEntry[]> {
-  return invoke<NetBlockEntry[]>("netblock_rules");
-}
-
-/** 禁网工具：禁网一个 exe（写 in/out 两条 block 规则） */
-export function netblockAdd(path: string, name?: string): Promise<NetBlockEntry> {
-  return invoke<NetBlockEntry>("netblock_add", { path, name: name ?? null });
-}
-
-/** 禁网工具：热开关（暂停 / 恢复，瞬时生效） */
-export function netblockToggle(id: string, enabled: boolean): Promise<void> {
-  return invoke("netblock_toggle", { id, enabled });
-}
-
-/** 禁网工具：移除禁网（删除两条规则，联网完全恢复） */
-export function netblockRemove(id: string): Promise<void> {
-  return invoke("netblock_remove", { id });
-}
-
-/** 禁网工具：以管理员身份重启应用 */
-export function netblockRelaunchElevated(): Promise<void> {
-  return invoke("netblock_relaunch_elevated");
-}
-
 /** 开启校园跑：GCJ02 折线 + 速度定义域（m/s），Rust 端转 WGS84 后注入 */
 export function startCampusRun(
   path: CampusRunPoint[],
@@ -1533,64 +1470,6 @@ export function iaContextNote(text: string): Promise<void> {
   return invoke("ia_context_note", { text });
 }
 
-
-/* ---------- 校园手写稿：解析 → 框选 → 转换 ---------- */
-
-/** 导入文档并解析成转换器输入形态（docx 走 Word，pdf 直接解析） */
-export function xiaoyuanParse(docPath: string): Promise<XiaoyuanBundle> {
-  return invoke<XiaoyuanBundle>("xiaoyuan_parse", { docPath });
-}
-
-/** 取解析产物某一页的 PNG（data URL），左栏显示与框选用 */
-export function xiaoyuanPageImage(bundleDir: string, page: number): Promise<string> {
-  return invoke<string>("xiaoyuan_page_image", { bundleDir, page });
-}
-
-/** 提交正/反选表并转换；两表都为空时按「正选全文」处理。
- *  `exclude` 是错别字禁区，可与正/反选同时存在。 */
-export function xiaoyuanConvert(
-  bundleDir: string,
-  positive: XiaoyuanPageRects[],
-  negative: XiaoyuanPageRects[],
-  exclude: XiaoyuanPageRects[],
-  noiseFrequency: number,
-  neatness: number,
-  contrast: number,
-  bleed: number,
-  library: number,
-): Promise<XiaoyuanConvertResult> {
-  return invoke<XiaoyuanConvertResult>("xiaoyuan_convert", {
-    bundleDir,
-    positive,
-    negative,
-    exclude,
-    noiseFrequency,
-    neatness,
-    contrast,
-    bleed,
-    library,
-  });
-}
-
-/** 弹原生保存框，把生成的手写稿 PDF 保存到所选位置；取消返回 null */
-export function xiaoyuanSavePdf(bundleDir: string): Promise<string | null> {
-  return invoke<string | null>("xiaoyuan_save_pdf", { bundleDir });
-}
-
-/** 原生文件选择框：返回 docx / pdf 的绝对路径，取消时返回 null */
-export function xiaoyuanPickDocument(): Promise<string | null> {
-  return invoke<string | null>("xiaoyuan_pick_document");
-}
-
-/** 取转换后某页的预览图（PNG data URL） */
-export function xiaoyuanPreviewImage(bundleDir: string, page: number): Promise<string> {
-  return invoke<string>("xiaoyuan_preview_image", { bundleDir, page });
-}
-
-/** 校园撰写页窗口方向：安卓锁横屏 / 交还系统自动旋转，桌面端空操作 */
-export function xiaoyuanSetOrientation(orientation: "landscape" | "portrait"): Promise<void> {
-  return invoke("xiaoyuan_set_orientation", { orientation });
-}
 
 /* ---------- 科研助手（src-tauri/src/research/） ---------- */
 

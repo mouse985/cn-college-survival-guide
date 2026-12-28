@@ -396,14 +396,11 @@ fn add_tab_with(
     all_frames: Option<String>,
 ) -> Result<String> {
     let label = reserve_label()?;
-    // 要注入 cookie 时先停在空白页：WebView2 的登录态必须在导航之前写进去
-    let goto = if cookies.is_some() {
-        "about:blank"
-            .parse::<tauri::Url>()
-            .map_err(|e| AppError::Platform(format!("空白页地址无效：{e}")))?
-    } else {
-        target.clone()
-    };
+    // 所有标签都先停在空白页：独立线程要先把桌面 Edge 身份装好（UA-CH、
+    // chrome.webview 隐藏脚本），再注入 cookie，最后才导航到目标页。
+    let goto = "about:blank"
+        .parse::<tauri::Url>()
+        .map_err(|e| AppError::Platform(format!("空白页地址无效：{e}")))?;
     let nav_text = target.to_string();
     let a = app.clone();
     let lbl = label.clone();
@@ -430,6 +427,15 @@ fn add_tab_with(
         if let Err(e) = crate::platform::install_browser_tab_guard(&wv) {
             crate::diag::log("web", &format!("[{worker_label}] 安装跳页闸门失败：{e}"));
         }
+        // 在首次导航之前把浏览器标识对齐桌面 Edge，并隐藏 WebView2 宿主对象。
+        // 身份安装失败只降级记日志，不能把正常浏览/登录一起拦掉。
+        #[cfg(target_os = "windows")]
+        if let Err(e) = crate::webview_identity::apply_edge_desktop(&wv) {
+            crate::diag::log(
+                "web",
+                &format!("[{worker_label}] 安装桌面 Edge 身份失败，继续以原生环境导航：{e}"),
+            );
+        }
         if let Some(text) = cookies {
             #[cfg(target_os = "windows")]
             {
@@ -441,14 +447,14 @@ fn add_tab_with(
                     );
                     return;
                 }
-                if let Err(e) = wv.navigate(target) {
-                    crate::diag::log("web", &format!("[{worker_label}] 打开网页失败：{e}"));
-                }
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let _ = (&wv, &text, &target);
+                let _ = &text;
             }
+        }
+        if let Err(e) = wv.navigate(target) {
+            crate::diag::log("web", &format!("[{worker_label}] 打开网页失败：{e}"));
         }
     });
     Ok(label)
@@ -552,15 +558,13 @@ fn add_tab_inner(
         builder =
             builder.initialization_script(crate::platform::mock_geo_script(app));
     }
-    // 专用身份标签（认证页 / 考试直达）同时伪装桌面 Chrome：这两类页面原本就跑在
-    // 伪装的独立窗口里；普通标签保持 WebView2 真实的 Edg UA——视频站靠它签播放地址，
-    // 改了反而被拒。
+    // 专用身份标签（认证页 / 考试直达）保留桌面键鼠形态补充（vendor / 触控点 /
+    // matchMedia）；UA 与 UA-CH 不再在这里写死旧版 Chrome，统一由
+    // `webview_identity::apply_edge_desktop` 在首次导航前对齐真实桌面 Edge。
     if isolated {
         #[cfg(target_os = "windows")]
         {
-            builder = builder
-                .user_agent(crate::platform::DESKTOP_UA)
-                .initialization_script(crate::platform::desktop_ua_script());
+            builder = builder.initialization_script(crate::platform::desktop_ua_script());
         }
     }
     // 认证页的刷脸弹窗跑在子 frame 里：这种脚本必须覆盖所有 frame

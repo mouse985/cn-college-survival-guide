@@ -7,27 +7,17 @@ pub(crate) const DESKTOP_UA_JS: &str = r#"
 (function () {
   if (window.__qqUaPatch) return;
   window.__qqUaPatch = true;
-  var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
   function def(obj, key, value) {
     try {
       Object.defineProperty(obj, key, { get: function () { return value; }, configurable: true });
     } catch (e) {}
   }
-  def(navigator, "userAgent", UA);
-  def(navigator, "appVersion", UA.replace("Mozilla/", ""));
+  // UA 与 userAgentData 交给 webview_identity 的 CDP 覆盖成真实桌面 Edge，
+  // 这里只保留桌面形态相关的补充：认证/考试页即使跑在触屏本上也按桌面键鼠上报。
   def(navigator, "platform", "Win32");
   def(navigator, "vendor", "Google Inc.");
   def(navigator, "maxTouchPoints", 0);
   def(navigator, "oscpu", "Windows NT 10.0; Win64; x64");
-  def(navigator, "userAgentData", {
-    brands: [
-      { brand: "Chromium", version: "131" },
-      { brand: "Google Chrome", version: "131" },
-      { brand: "Not_A Brand", version: "24" }
-    ],
-    mobile: false,
-    platform: "Windows"
-  });
   // 触摸屏笔记本也报 0：有的站点用「能触摸 + 窄屏」判定平板
   try {
     var mm = window.matchMedia;

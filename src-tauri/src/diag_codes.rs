@@ -85,7 +85,7 @@ fn class_of(error: &AppError) -> &'static str {
         AppError::Permission(_) => "25",
         AppError::Update(_) => "26",
         AppError::Io(_) => "27",
-        AppError::NetBlock(_) => "29",
+        // AppError::NetBlock(_) => "29", // 禁网工具停用，保留编号
         // 配置缺失（主动提示类）：归入接口类 18 的大类，调试日志保留原文
         AppError::Config { .. } => "18",
     }
