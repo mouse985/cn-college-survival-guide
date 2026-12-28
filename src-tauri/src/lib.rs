@@ -1,3 +1,5 @@
+#![cfg_attr(debug_assertions, allow(dead_code, unused_variables, unused_mut, unused_imports))]
+
 pub mod agent;
 /// 下一代做题智能体（并行开发，未接入业务；验收后替换 `agent`）
 pub mod agent_next;
