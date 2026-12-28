@@ -28,7 +28,34 @@ def ensure_deps():
         sys.exit(code)
 
 
+def clear_locks():
+    script = (
+        "$p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'qingqian*' -and $_.Threads.Count -gt 0 };"
+        "if ($p) { $p | ForEach-Object { try { $_.Kill() } catch {} }; Start-Sleep -Milliseconds 800 };"
+        "$left = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'qingqian*' -and $_.Threads.Count -gt 0 };"
+        "if ($left) { $left | ForEach-Object { '{0} {1}' -f $_.Id, $_.ProcessName }; exit 1 }"
+    )
+    r = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode == 0:
+        return
+    lines = [line.strip() for line in r.stdout.splitlines() if line.strip()]
+    if lines:
+        print("[build] 以下 qingqian 进程占用文件且当前权限无法结束：")
+        for line in lines:
+            print(f"  {line}")
+        pids = ",".join(line.split()[0] for line in lines)
+        print(f"[build] 请用管理员 PowerShell 执行：Stop-Process -Id {pids} -Force，然后重新运行 build.py")
+    else:
+        print("[build] 清理 qingqian 进程失败")
+    sys.exit(1)
+
+
 def main():
+    clear_locks()
     ensure_deps()
     print(f"[build] {COMMAND}")
     code = subprocess.run(
